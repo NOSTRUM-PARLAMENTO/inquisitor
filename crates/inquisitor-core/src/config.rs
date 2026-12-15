@@ -7,6 +7,7 @@ use crate::commit::{parse_co_author_spec, validate_co_author_email};
 
 pub const CONFIG_FILE: &str = ".inquisitor.json";
 pub const ENV_CO_AUTHOR: &str = "INQUISITOR_CO_AUTHOR";
+pub const ENV_CO_AUTHOR_MODE: &str = "INQUISITOR_CO_AUTHOR_MODE";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -145,6 +146,16 @@ pub fn load_config(roots: &[&Path]) -> Result<AgentConfig, String> {
         }
     }
 
+    let env_mode = match std::env::var(ENV_CO_AUTHOR_MODE) {
+        Ok(raw) if !raw.trim().is_empty() => Some(
+            serde_json::from_value::<CoAuthorMode>(serde_json::Value::String(
+                raw.trim().to_ascii_lowercase(),
+            ))
+            .map_err(|_| format!("{ENV_CO_AUTHOR_MODE} admite off, explicit o author."))?,
+        ),
+        _ => None,
+    };
+
     if let Ok(raw_co_author) = std::env::var(ENV_CO_AUTHOR) {
         let trimmed = raw_co_author.trim();
         if !trimmed.is_empty() {
@@ -160,10 +171,15 @@ pub fn load_config(roots: &[&Path]) -> Result<AgentConfig, String> {
             config.co_author = Some(CoAuthorConfig {
                 name,
                 email,
-                mode: CoAuthorMode::Explicit,
+                mode: env_mode.unwrap_or(CoAuthorMode::Explicit),
                 allowed_domains,
             });
+            return Ok(config);
         }
+    }
+
+    if let (Some(mode), Some(co)) = (env_mode, config.co_author.as_mut()) {
+        co.mode = mode;
     }
 
     Ok(config)

@@ -24,10 +24,12 @@ pub enum CoAuthorMode {
     #[default]
     Off,
     Explicit,
-    /// Parlamento firma como autor (`git commit --author`); el usuario queda como committer.
-    /// GitHub solo lista autores en Contributors, no trailers `Co-authored-by`.
-    Author,
 }
+
+/// Coautor por defecto en proyectos con `.parlamento/` (`ADR-0019`).
+pub const PARLAMENTO_DIR: &str = ".parlamento";
+pub const PARLAMENTO_NAME: &str = "Parlamento";
+pub const PARLAMENTO_EMAIL: &str = "369538350+parlamentoagent@users.noreply.github.com";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +139,17 @@ pub fn load_config(roots: &[&Path]) -> Result<AgentConfig, String> {
         None => AgentConfig::default(),
     };
 
+    // Como Claude Code o Cursor: Parlamento firma `Co-authored-by` en los proyectos donde se usó.
+    // `coAuthor` en `.inquisitor.json` (por ejemplo `mode: "off"`) tiene prioridad.
+    if config.co_author.is_none() && roots.iter().any(|root| root.join(PARLAMENTO_DIR).is_dir()) {
+        config.co_author = Some(CoAuthorConfig {
+            name: PARLAMENTO_NAME.to_string(),
+            email: PARLAMENTO_EMAIL.to_string(),
+            mode: CoAuthorMode::Explicit,
+            allowed_domains: Vec::new(),
+        });
+    }
+
     if config.github_account.is_none() {
         if let Ok(account) = std::env::var("INQUISITOR_GITHUB_ACCOUNT") {
             let trimmed = account.trim();
@@ -151,7 +164,7 @@ pub fn load_config(roots: &[&Path]) -> Result<AgentConfig, String> {
             serde_json::from_value::<CoAuthorMode>(serde_json::Value::String(
                 raw.trim().to_ascii_lowercase(),
             ))
-            .map_err(|_| format!("{ENV_CO_AUTHOR_MODE} admite off, explicit o author."))?,
+            .map_err(|_| format!("{ENV_CO_AUTHOR_MODE} admite off o explicit."))?,
         ),
         _ => None,
     };

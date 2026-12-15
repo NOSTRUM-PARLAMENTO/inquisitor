@@ -17,6 +17,9 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tests_json: &str) -> Self {
+        // Aísla las pruebas de la configuración global de coautor del equipo.
+        std::env::remove_var("INQUISITOR_CO_AUTHOR");
+        std::env::remove_var("INQUISITOR_CO_AUTHOR_MODE");
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("inquisitor-flow-{}-{id}", std::process::id()));
         let remote = dir.join("remote.git");
@@ -554,26 +557,30 @@ fn co_author_respects_defaults_flag_precedence_and_batch() {
             .count(),
         2
     );
+}
 
-    // Modo author: Parlamento firma como autor, el usuario queda como committer y sin trailer.
-    fs::write(
-        wt.join(".inquisitor.json"),
-        r#"{"coAuthor":{"name":"Parlamento","email":"369538350+parlamentoagent@users.noreply.github.com","mode":"author"}}"#,
-    )
-    .unwrap();
-    fs::write(wt.join("cinco.ts"), "export const e = 5;\n").unwrap();
+#[test]
+fn parlamento_folder_adds_co_author_without_changing_author() {
+    let sb = Sandbox::new("[]");
+    let main_ctx = ops::load_context(&sb.main, Source::Cli, false).unwrap();
+    let started = ops::start(&main_ctx, "coautor-por-defecto", None, false, false);
+    assert!(started.ok, "{}", started.summary);
+    let wt = PathBuf::from(started.data.unwrap()["path"].as_str().unwrap());
+
+    fs::create_dir_all(wt.join(".parlamento")).unwrap();
+    fs::write(wt.join(".parlamento/manifest.toml"), "version = 1\n").unwrap();
     let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
-    let c5 = ops::commit(
+    let c = ops::commit(
         &ctx,
-        &CommitMessage::new(CommitType::Feat, "agrega cinco con autor"),
-        Some(&[".inquisitor.json".to_string(), "cinco.ts".to_string()]),
+        &CommitMessage::new(CommitType::Chore, "agrega parlamento"),
+        Some(&[".parlamento/manifest.toml".to_string()]),
     )
     .unwrap();
-    assert!(c5.ok, "{}", c5.summary);
-    assert_eq!(git_trim(&wt, &["log", "-1", "--format=%an <%ae>"]), parlamento);
+    assert!(c.ok, "{}", c.summary);
+    assert!(git_trim(&wt, &["log", "-1", "--format=%B"])
+        .contains("Co-authored-by: Parlamento <369538350+parlamentoagent@users.noreply.github.com>"));
     assert_eq!(
-        git_trim(&wt, &["log", "-1", "--format=%ce"]),
+        git_trim(&wt, &["log", "-1", "--format=%ae"]),
         "autor@users.noreply.github.com"
     );
-    assert!(!git_trim(&wt, &["log", "-1", "--format=%B"]).contains("Co-authored-by:"));
 }

@@ -1,41 +1,49 @@
 use std::fs;
 
-use inquisitor_core::config::{load_config, CoAuthorMode, ENV_CO_AUTHOR, ENV_CO_AUTHOR_MODE};
+use inquisitor_core::config::{
+    load_config, CoAuthorMode, ENV_CO_AUTHOR, ENV_CO_AUTHOR_MODE, PARLAMENTO_DIR, PARLAMENTO_EMAIL,
+};
 
 // Un solo test por binario: las variables de entorno son globales al proceso.
 #[test]
-fn env_mode_sets_global_author_and_overrides_project_mode() {
-    let empty = std::env::temp_dir().join(format!("inq-env-co-{}", std::process::id()));
-    fs::create_dir_all(&empty).unwrap();
-    let parlamento = "Parlamento <369538350+parlamentoagent@users.noreply.github.com>";
-
-    std::env::set_var(ENV_CO_AUTHOR, parlamento);
-    std::env::set_var(ENV_CO_AUTHOR_MODE, "Author");
-    let co = load_config(&[&empty]).unwrap().co_author.unwrap();
-    assert_eq!(co.mode, CoAuthorMode::Author);
-    assert_eq!(co.name, "Parlamento");
-
-    // Sin modo, la identidad global conserva el trailer de siempre.
-    std::env::remove_var(ENV_CO_AUTHOR_MODE);
-    let co = load_config(&[&empty]).unwrap().co_author.unwrap();
-    assert_eq!(co.mode, CoAuthorMode::Explicit);
-
-    // Solo el modo: cambia el modo de la identidad del proyecto.
+fn parlamento_default_env_mode_and_project_opt_out() {
     std::env::remove_var(ENV_CO_AUTHOR);
+    std::env::remove_var(ENV_CO_AUTHOR_MODE);
+    let base = std::env::temp_dir().join(format!("inq-env-co-{}", std::process::id()));
+    let plain = base.join("sin-parlamento");
+    let with_parlamento = base.join("con-parlamento");
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir_all(with_parlamento.join(PARLAMENTO_DIR)).unwrap();
+
+    // Sin `.parlamento/` ni configuración: sin coautor.
+    assert!(load_config(&[&plain]).unwrap().co_author.is_none());
+
+    // Con `.parlamento/`: Parlamento como coautor por defecto.
+    let co = load_config(&[&with_parlamento]).unwrap().co_author.unwrap();
+    assert_eq!((co.mode, co.email.as_str()), (CoAuthorMode::Explicit, PARLAMENTO_EMAIL));
+
+    // `INQUISITOR_CO_AUTHOR_MODE=off` lo desactiva en todos los proyectos.
+    std::env::set_var(ENV_CO_AUTHOR_MODE, "OFF");
+    let co = load_config(&[&with_parlamento]).unwrap().co_author.unwrap();
+    assert_eq!(co.mode, CoAuthorMode::Off);
     std::env::set_var(ENV_CO_AUTHOR_MODE, "author");
-    let project = empty.join("proyecto");
-    fs::create_dir_all(&project).unwrap();
+    assert!(load_config(&[&with_parlamento]).is_err());
+    std::env::remove_var(ENV_CO_AUTHOR_MODE);
+
+    // `coAuthor` del proyecto tiene prioridad sobre el valor por defecto.
     fs::write(
-        project.join(".inquisitor.json"),
-        r#"{"coAuthor":{"name":"Parlamento","email":"369538350+parlamentoagent@users.noreply.github.com"}}"#,
+        with_parlamento.join(".inquisitor.json"),
+        format!(r#"{{"coAuthor":{{"name":"Parlamento","email":"{PARLAMENTO_EMAIL}","mode":"off"}}}}"#),
     )
     .unwrap();
-    let co = load_config(&[&project]).unwrap().co_author.unwrap();
-    assert_eq!(co.mode, CoAuthorMode::Author);
+    let co = load_config(&[&with_parlamento]).unwrap().co_author.unwrap();
+    assert_eq!(co.mode, CoAuthorMode::Off);
 
-    std::env::set_var(ENV_CO_AUTHOR_MODE, "siempre");
-    assert!(load_config(&[&project]).is_err());
+    // La identidad global aplica también sin `.parlamento/`.
+    std::env::set_var(ENV_CO_AUTHOR, format!("Parlamento <{PARLAMENTO_EMAIL}>"));
+    let co = load_config(&[&plain]).unwrap().co_author.unwrap();
+    assert_eq!(co.mode, CoAuthorMode::Explicit);
+    std::env::remove_var(ENV_CO_AUTHOR);
 
-    std::env::remove_var(ENV_CO_AUTHOR_MODE);
-    let _ = fs::remove_dir_all(&empty);
+    let _ = fs::remove_dir_all(&base);
 }

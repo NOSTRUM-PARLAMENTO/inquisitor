@@ -554,4 +554,26 @@ fn co_author_respects_defaults_flag_precedence_and_batch() {
             .count(),
         2
     );
+
+    // Modo author: Parlamento firma como autor, el usuario queda como committer y sin trailer.
+    fs::write(
+        wt.join(".inquisitor.json"),
+        r#"{"coAuthor":{"name":"Parlamento","email":"369538350+parlamentoagent@users.noreply.github.com","mode":"author"}}"#,
+    )
+    .unwrap();
+    fs::write(wt.join("cinco.ts"), "export const e = 5;\n").unwrap();
+    let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
+    let c5 = ops::commit(
+        &ctx,
+        &CommitMessage::new(CommitType::Feat, "agrega cinco con autor"),
+        Some(&[".inquisitor.json".to_string(), "cinco.ts".to_string()]),
+    )
+    .unwrap();
+    assert!(c5.ok, "{}", c5.summary);
+    assert_eq!(git_trim(&wt, &["log", "-1", "--format=%an <%ae>"]), parlamento);
+    assert_eq!(
+        git_trim(&wt, &["log", "-1", "--format=%ce"]),
+        "autor@users.noreply.github.com"
+    );
+    assert!(!git_trim(&wt, &["log", "-1", "--format=%B"]).contains("Co-authored-by:"));
 }

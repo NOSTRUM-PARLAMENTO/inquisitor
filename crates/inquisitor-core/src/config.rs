@@ -23,6 +23,9 @@ pub enum CoAuthorMode {
     #[default]
     Off,
     Explicit,
+    /// Parlamento firma como autor (`git commit --author`); el usuario queda como committer.
+    /// GitHub solo lista autores en Contributors, no trailers `Co-authored-by`.
+    Author,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

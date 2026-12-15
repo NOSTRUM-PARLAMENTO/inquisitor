@@ -434,12 +434,22 @@ pub fn start(
     }
 }
 
-fn resolve_commit_message(
+/// Mensaje final y, en modo `author`, el autor `Nombre <correo>` para `git commit --author`.
+struct ResolvedCommit {
+    message: String,
+    author: Option<String>,
+}
+
+fn resolve_commit(
     config: &AgentConfig,
     message: &CommitMessage,
     explicit_co_author: Option<&str>,
-) -> Result<String, String> {
+) -> Result<ResolvedCommit, String> {
     let base = format_commit(message);
+    let plain = |message: String| ResolvedCommit {
+        message,
+        author: None,
+    };
     let allowed_domains: &[String] = config
         .co_author
         .as_ref()
@@ -452,19 +462,30 @@ fn resolve_commit_message(
             || trimmed.eq_ignore_ascii_case("off")
             || trimmed.eq_ignore_ascii_case("none")
         {
-            return Ok(base);
+            return Ok(plain(base));
         }
         let (name, email) = parse_co_author_spec(trimmed)?;
-        return append_co_author(&base, &name, &email, allowed_domains);
+        return append_co_author(&base, &name, &email, allowed_domains).map(plain);
     }
 
-    if let Some(co) = &config.co_author {
-        if co.mode == CoAuthorMode::Explicit {
-            return append_co_author(&base, &co.name, &co.email, &co.allowed_domains);
+    match &config.co_author {
+        Some(co) if co.mode == CoAuthorMode::Explicit => {
+            append_co_author(&base, &co.name, &co.email, &co.allowed_domains).map(plain)
         }
+        Some(co) if co.mode == CoAuthorMode::Author => Ok(ResolvedCommit {
+            message: base,
+            author: Some(format!("{} <{}>", co.name.trim(), co.email.trim())),
+        }),
+        _ => Ok(plain(base)),
     }
+}
 
-    Ok(base)
+fn git_commit_args(author: Option<&str>) -> Vec<String> {
+    let mut args = vec!["commit".to_string(), "-F".to_string(), "-".to_string()];
+    if let Some(author) = author {
+        args.push(format!("--author={author}"));
+    }
+    args
 }
 
 pub fn commit(
@@ -491,8 +512,11 @@ pub fn commit_with_co_author(
             Some(message_errors.join("\n")),
         ));
     }
-    let formatted = match resolve_commit_message(&ctx.config, message, co_author) {
-        Ok(text) => text,
+    let ResolvedCommit {
+        message: formatted,
+        author,
+    } = match resolve_commit(&ctx.config, message, co_author) {
+        Ok(resolved) => resolved,
         Err(error) => return Ok(fail("Coautor no válido.", Some(error))),
     };
 
@@ -576,7 +600,9 @@ pub fn commit_with_co_author(
         ));
     }
 
-    if let Err(error) = git(root, &["commit", "-F", "-"], Some(&formatted)) {
+    let commit_args = git_commit_args(author.as_deref());
+    let commit_args: Vec<&str> = commit_args.iter().map(String::as_str).collect();
+    if let Err(error) = git(root, &commit_args, Some(&formatted)) {
         return Ok(record(
             &staged,
             Operation::Commit,
@@ -663,7 +689,7 @@ pub fn commit_batch_with_co_author(
         has_tests: !test_commands(root, ctx.config.tests.as_deref()).is_empty(),
     };
 
-    let mut formatted_messages: Vec<String> = Vec::with_capacity(commits.len());
+    let mut resolved_commits: Vec<ResolvedCommit> = Vec::with_capacity(commits.len());
     for (index, group) in commits.iter().enumerate() {
         let enforced = enforce_policy(
             Decision {
@@ -699,8 +725,8 @@ pub fn commit_batch_with_co_author(
                 Some(message_errors.join("\n")),
             ));
         }
-        let formatted = match resolve_commit_message(&ctx.config, &group.message, co_author) {
-            Ok(text) => text,
+        let resolved = match resolve_commit(&ctx.config, &group.message, co_author) {
+            Ok(resolved) => resolved,
             Err(error) => {
                 return Ok(fail(
                     format!(
@@ -712,7 +738,7 @@ pub fn commit_batch_with_co_author(
                 ));
             }
         };
-        if let Err(details) = validate_commit_with_cervantes(root, &formatted) {
+        if let Err(details) = validate_commit_with_cervantes(root, &resolved.message) {
             return Ok(fail(
                 format!(
                     "El mensaje del commit {} de {} no cumple las reglas de Cervantes.",
@@ -732,7 +758,7 @@ pub fn commit_batch_with_co_author(
                 None,
             ));
         }
-        formatted_messages.push(formatted);
+        resolved_commits.push(resolved);
     }
 
     // Limpia el índice antes del lote para evitar que entren archivos pre-stageados ajenos.
@@ -796,8 +822,10 @@ pub fn commit_batch_with_co_author(
             ));
         }
 
-        let formatted = &formatted_messages[index];
-        if let Err(error) = git(root, &["commit", "-F", "-"], Some(formatted)) {
+        let resolved = &resolved_commits[index];
+        let commit_args = git_commit_args(resolved.author.as_deref());
+        let commit_args: Vec<&str> = commit_args.iter().map(String::as_str).collect();
+        if let Err(error) = git(root, &commit_args, Some(&resolved.message)) {
             let _ = git(root, &["reset", "-q"], None);
             return Ok(record(
                 &staged,
@@ -831,7 +859,7 @@ pub fn commit_batch_with_co_author(
                 source: ctx.source,
             },
         );
-        let header = formatted.lines().next().unwrap_or("");
+        let header = resolved.message.lines().next().unwrap_or("");
         created.push(format!("- {hash}: {header}"));
         hashes.push(hash);
         last_ctx = committed;

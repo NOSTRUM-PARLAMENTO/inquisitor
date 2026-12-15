@@ -1,0 +1,18 @@
+[package]
+name = "inquisitor-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NOSTRUM-PARLAMENTO/inquisitor"
+description = "Deterministic Git policy engine, validation, worktree management, and test cache"
+publish = false
+
+[dependencies]
+darwin-core = { git = "https://github.com/NOSTRUM-PARLAMENTO/parlamento", tag = "v0.1.0" }
+parlamento-guard = { git = "https://github.com/NOSTRUM-PARLAMENTO/parlamento", tag = "v0.1.0" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"

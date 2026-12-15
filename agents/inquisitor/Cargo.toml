@@ -1,0 +1,16 @@
+[package]
+name = "inquisitor"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NOSTRUM-PARLAMENTO/inquisitor"
+description = "Local Git workflow CLI and MCP server with deterministic safety policies"
+publish = false
+
+[dependencies]
+cervantes-core = { git = "https://github.com/NOSTRUM-PARLAMENTO/parlamento", tag = "v0.1.0" }
+inquisitor-core = { path = "../../crates/inquisitor-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml_edit = "0.22"

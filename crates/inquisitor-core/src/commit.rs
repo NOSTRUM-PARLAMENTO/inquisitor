@@ -4,6 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_HEADER_LENGTH: usize = 72;
+pub const GITHUB_NOREPLY_SUFFIX: &str = "@users.noreply.github.com";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -186,5 +187,126 @@ pub fn infer_commit_type<S: AsRef<str>>(files: &[S], has_new_files: bool) -> Com
         Some((kind, _)) => *kind,
         None if has_new_files => CommitType::Feat,
         None => CommitType::Chore,
+    }
+}
+
+pub fn validate_co_author_email(email: &str, allowed_domains: &[String]) -> Result<(), String> {
+    let trimmed = email.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains(['<', '>', '\r', '\n'])
+    {
+        return Err("El correo de coautoría no es válido.".to_string());
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return Err("El correo de coautoría debe incluir `@`.".to_string());
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') || !domain.contains('.') {
+        return Err("El correo de coautoría no tiene un formato válido.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(GITHUB_NOREPLY_SUFFIX) {
+        return Ok(());
+    }
+    let domain_lower = domain.to_ascii_lowercase();
+    let domain_allowed = allowed_domains.iter().any(|allowed| {
+        let normalized = allowed.trim().trim_start_matches('@').to_ascii_lowercase();
+        !normalized.is_empty() && normalized == domain_lower
+    });
+    if domain_allowed {
+        return Ok(());
+    }
+    Err(format!(
+        "Correo de coautoría no permitido: usa {GITHUB_NOREPLY_SUFFIX} o un dominio en allowedDomains."
+    ))
+}
+
+/// Parsea una especificación de coautor con formato `Nombre <correo>`.
+pub fn parse_co_author_spec(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    let Some(open) = trimmed.rfind('<') else {
+        return Err("Formato de coautor no válido. Usa `Nombre <correo>`.".to_string());
+    };
+    if !trimmed.ends_with('>') {
+        return Err("Formato de coautor no válido. Usa `Nombre <correo>`.".to_string());
+    }
+    let name = trimmed[..open].trim();
+    let email = trimmed[open + 1..trimmed.len() - 1].trim();
+    if name.is_empty() || name.contains(['<', '>', '\r', '\n']) {
+        return Err("El nombre del coautor no es válido.".to_string());
+    }
+    if email.is_empty() {
+        return Err("Falta el correo del coautor.".to_string());
+    }
+    Ok((name.to_string(), email.to_string()))
+}
+
+pub fn format_co_author_trailer(
+    name: &str,
+    email: &str,
+    allowed_domains: &[String],
+) -> Result<String, String> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() || clean_name.contains(['<', '>', '\r', '\n']) {
+        return Err("El nombre del coautor no es válido.".to_string());
+    }
+    let clean_email = email.trim();
+    validate_co_author_email(clean_email, allowed_domains)?;
+    Ok(format!("Co-authored-by: {clean_name} <{clean_email}>"))
+}
+
+fn is_trailer_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((key, value)) = trimmed.split_once(':') else {
+        return false;
+    };
+    if value.trim().is_empty() {
+        return false;
+    }
+    key == "BREAKING CHANGE"
+        || (!key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+fn has_co_author_trailer(message: &str, trailer: &str, email: &str) -> bool {
+    let email_token = format!("<{}>", email.trim()).to_ascii_lowercase();
+    message.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case(trailer) {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        lower.starts_with("co-authored-by:") && lower.contains(&email_token)
+    })
+}
+
+/// Anexa `Co-authored-by: Nombre <correo>` respetando línea en blanco previa,
+/// deduplicando trailers existentes (case-insensitive) y sin alterar la cabecera.
+pub fn append_co_author(
+    formatted_message: &str,
+    name: &str,
+    email: &str,
+    allowed_domains: &[String],
+) -> Result<String, String> {
+    let trailer = format_co_author_trailer(name, email, allowed_domains)?;
+    let normalized = formatted_message.replace("\r\n", "\n");
+    let body = normalized.trim_end_matches('\n');
+    if has_co_author_trailer(body, &trailer, email) {
+        return Ok(format!("{body}\n"));
+    }
+    let paragraphs: Vec<&str> = body.split("\n\n").collect();
+    let ends_with_trailers = paragraphs.len() >= 2
+        && paragraphs
+            .last()
+            .is_some_and(|last| !last.is_empty() && last.lines().all(is_trailer_line));
+    if ends_with_trailers {
+        Ok(format!("{body}\n{trailer}\n"))
+    } else {
+        Ok(format!("{body}\n\n{trailer}\n"))
     }
 }

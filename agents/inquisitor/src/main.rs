@@ -31,7 +31,7 @@ Acciones
   validate [--scope all|staged|commits]
   test [--force]
   start <tarea> [--type feat] [--carry] [--yes]
-  commit -m \"<tipo>(<scope>): <descripción>\" [--body T] [archivos...]
+  commit -m \"<tipo>(<scope>): <descripción>\" [--body T] [--co-author \"Nombre <email>\"] [archivos...]
   push [--yes]
   pr [--title T] [--body T] [--draft] [--yes]
   comment <texto> [--yes]
@@ -60,7 +60,7 @@ struct CliArgs {
 fn parse_cli(raw: &[String]) -> Result<CliArgs, String> {
     let value_opts = [
         "repo", "intent", "task", "limit", "scope", "type", "message", "body", "title", "method",
-        "branch",
+        "branch", "co-author",
     ];
     let bool_opts = [
         "pr",
@@ -360,7 +360,12 @@ fn run_cli() -> Result<i32, String> {
             };
             let ctx = ops::load_context(&repo, Source::Cli, false)?;
             let files: Option<&[String]> = (!args.is_empty()).then_some(args);
-            Ok(print_result(&ops::commit(&ctx, &message, files)?))
+            Ok(print_result(&ops::commit_with_co_author(
+                &ctx,
+                &message,
+                files,
+                cli.val("co-author"),
+            )?))
         }
         "push" => {
             let ctx = ops::load_context(&repo, Source::Cli, false)?;

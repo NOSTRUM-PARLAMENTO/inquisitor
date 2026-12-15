@@ -272,3 +272,28 @@ fn validates_snapshot_and_formats_findings() {
         .join("\n")
     );
 }
+
+#[test]
+fn parlamento_noreply_passes_privacy_guards_while_personal_email_stays_blocked() {
+    let noreply_line =
+        "Co-authored-by: Parlamento <369538350+parlamentoagent@users.noreply.github.com>";
+    assert!(
+        !parlamento_guard::contains_personal(noreply_line),
+        "El correo noreply de Parlamento no debe disparar PERSONAL"
+    );
+    assert!(scan_line(
+        "README.md",
+        &AddedLine {
+            line: 1,
+            text: noreply_line.to_string(),
+        }
+    )
+    .is_empty());
+
+    // Construido en tiempo de ejecución para que el propio test no contenga correos personales literales.
+    let personal_line = format!("Co-authored-by: Dev <{}@{}>", "usuario", "privado.example");
+    assert!(
+        parlamento_guard::contains_personal(&personal_line),
+        "Un correo personal no permitido debe seguir bloqueado por parlamento_guard"
+    );
+}

@@ -315,13 +315,21 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Value, String> {
         }
         "git_commit" => {
             let ctx = ops::load_context(&repo, Source::Mcp, false)?;
+            let co_author = opt_str(args, "coAuthor");
             if let Some(commits_val) = args.get("commits").filter(|v| !v.is_null()) {
                 let batch = parse_batch_commits(commits_val)?;
-                return Ok(reply(ops::commit_batch(&ctx, &batch)?));
+                return Ok(reply(ops::commit_batch_with_co_author(
+                    &ctx, &batch, co_author,
+                )?));
             }
             let message = parse_commit_message(args)?;
             let files = opt_string_vec(args, "files");
-            Ok(reply(ops::commit(&ctx, &message, files.as_deref())?))
+            Ok(reply(ops::commit_with_co_author(
+                &ctx,
+                &message,
+                files.as_deref(),
+                co_author,
+            )?))
         }
         "git_push" => {
             let ctx = ops::load_context(&repo, Source::Mcp, false)?;
@@ -497,6 +505,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "body": { "type": "string" },
                     "breaking": { "type": "boolean" },
                     "footers": { "type": "array", "items": { "type": "string" } },
+                    "coAuthor": { "type": "string" },
                     "files": { "type": "array", "items": { "type": "string" } },
                     "commits": {
                         "type": "array",

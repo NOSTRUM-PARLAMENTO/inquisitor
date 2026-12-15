@@ -2,8 +2,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use inquisitor_core::actions::{Action, Risk};
-use inquisitor_core::commit::{format_commit, validate_commit, CommitMessage, CommitType};
-use inquisitor_core::config::{load_config, AgentConfig, DeciderMode};
+use inquisitor_core::commit::{
+    append_co_author, format_commit, parse_co_author_spec, validate_commit, CommitMessage,
+    CommitType,
+};
+use inquisitor_core::config::{load_config, AgentConfig, CoAuthorMode, DeciderMode};
 use inquisitor_core::decision::{
     decide_by_rules, enforce_policy, propose_commit, Decision, DecisionInput, DecisionSource,
 };
@@ -431,10 +434,52 @@ pub fn start(
     }
 }
 
+fn resolve_commit_message(
+    config: &AgentConfig,
+    message: &CommitMessage,
+    explicit_co_author: Option<&str>,
+) -> Result<String, String> {
+    let base = format_commit(message);
+    let allowed_domains: &[String] = config
+        .co_author
+        .as_ref()
+        .map(|c| c.allowed_domains.as_slice())
+        .unwrap_or(&[]);
+
+    if let Some(raw) = explicit_co_author {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("none")
+        {
+            return Ok(base);
+        }
+        let (name, email) = parse_co_author_spec(trimmed)?;
+        return append_co_author(&base, &name, &email, allowed_domains);
+    }
+
+    if let Some(co) = &config.co_author {
+        if co.mode == CoAuthorMode::Explicit {
+            return append_co_author(&base, &co.name, &co.email, &co.allowed_domains);
+        }
+    }
+
+    Ok(base)
+}
+
 pub fn commit(
     ctx: &Context,
     message: &CommitMessage,
     files: Option<&[String]>,
+) -> Result<OperationResult, String> {
+    commit_with_co_author(ctx, message, files, None)
+}
+
+pub fn commit_with_co_author(
+    ctx: &Context,
+    message: &CommitMessage,
+    files: Option<&[String]>,
+    co_author: Option<&str>,
 ) -> Result<OperationResult, String> {
     if let Some(guard) = feature_branch_guard(&ctx.snapshot) {
         return Ok(guard);
@@ -446,11 +491,15 @@ pub fn commit(
             Some(message_errors.join("\n")),
         ));
     }
+    let formatted = match resolve_commit_message(&ctx.config, message, co_author) {
+        Ok(text) => text,
+        Err(error) => return Ok(fail("Coautor no válido.", Some(error))),
+    };
 
     let state = &ctx.snapshot.state;
     let changed: HashSet<&str> = state.files.iter().map(|f| f.path.as_str()).collect();
     let root = Path::new(&ctx.snapshot.root);
-    if let Err(details) = validate_commit_with_cervantes(root, &format_commit(message)) {
+    if let Err(details) = validate_commit_with_cervantes(root, &formatted) {
         return Ok(fail(
             "El mensaje no cumple las reglas de Cervantes (.cervantes.toml).",
             Some(details),
@@ -527,7 +576,6 @@ pub fn commit(
         ));
     }
 
-    let formatted = format_commit(message);
     if let Err(error) = git(root, &["commit", "-F", "-"], Some(&formatted)) {
         return Ok(record(
             &staged,
@@ -589,6 +637,14 @@ pub struct BatchCommit {
 }
 
 pub fn commit_batch(ctx: &Context, commits: &[BatchCommit]) -> Result<OperationResult, String> {
+    commit_batch_with_co_author(ctx, commits, None)
+}
+
+pub fn commit_batch_with_co_author(
+    ctx: &Context,
+    commits: &[BatchCommit],
+    co_author: Option<&str>,
+) -> Result<OperationResult, String> {
     if commits.is_empty() {
         return Ok(fail("El lote de commits está vacío.", None));
     }
@@ -607,6 +663,7 @@ pub fn commit_batch(ctx: &Context, commits: &[BatchCommit]) -> Result<OperationR
         has_tests: !test_commands(root, ctx.config.tests.as_deref()).is_empty(),
     };
 
+    let mut formatted_messages: Vec<String> = Vec::with_capacity(commits.len());
     for (index, group) in commits.iter().enumerate() {
         let enforced = enforce_policy(
             Decision {
@@ -642,7 +699,20 @@ pub fn commit_batch(ctx: &Context, commits: &[BatchCommit]) -> Result<OperationR
                 Some(message_errors.join("\n")),
             ));
         }
-        if let Err(details) = validate_commit_with_cervantes(root, &format_commit(&group.message)) {
+        let formatted = match resolve_commit_message(&ctx.config, &group.message, co_author) {
+            Ok(text) => text,
+            Err(error) => {
+                return Ok(fail(
+                    format!(
+                        "Coautor no válido en commit {} de {}.",
+                        index + 1,
+                        commits.len()
+                    ),
+                    Some(error),
+                ));
+            }
+        };
+        if let Err(details) = validate_commit_with_cervantes(root, &formatted) {
             return Ok(fail(
                 format!(
                     "El mensaje del commit {} de {} no cumple las reglas de Cervantes.",
@@ -662,6 +732,7 @@ pub fn commit_batch(ctx: &Context, commits: &[BatchCommit]) -> Result<OperationR
                 None,
             ));
         }
+        formatted_messages.push(formatted);
     }
 
     // Limpia el índice antes del lote para evitar que entren archivos pre-stageados ajenos.
@@ -725,8 +796,8 @@ pub fn commit_batch(ctx: &Context, commits: &[BatchCommit]) -> Result<OperationR
             ));
         }
 
-        let formatted = format_commit(&group.message);
-        if let Err(error) = git(root, &["commit", "-F", "-"], Some(&formatted)) {
+        let formatted = &formatted_messages[index];
+        if let Err(error) = git(root, &["commit", "-F", "-"], Some(formatted)) {
             let _ = git(root, &["reset", "-q"], None);
             return Ok(record(
                 &staged,

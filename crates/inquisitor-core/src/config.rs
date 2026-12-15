@@ -3,7 +3,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::commit::{parse_co_author_spec, validate_co_author_email};
+
 pub const CONFIG_FILE: &str = ".inquisitor.json";
+pub const ENV_CO_AUTHOR: &str = "INQUISITOR_CO_AUTHOR";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -12,6 +15,25 @@ pub enum DeciderMode {
     Auto,
     Baml,
     Reglas,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoAuthorMode {
+    #[default]
+    Off,
+    Explicit,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CoAuthorConfig {
+    pub name: String,
+    pub email: String,
+    #[serde(default)]
+    pub mode: CoAuthorMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_domains: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -38,6 +60,8 @@ pub struct AgentConfig {
     pub tests: Option<Vec<TestCommandConfig>>,
     #[serde(default)]
     pub decider: DeciderMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub co_author: Option<CoAuthorConfig>,
 }
 
 impl Default for AgentConfig {
@@ -50,6 +74,7 @@ impl Default for AgentConfig {
             test_timeout_ms: default_test_timeout_ms(),
             tests: None,
             decider: DeciderMode::default(),
+            co_author: None,
         }
     }
 }
@@ -80,6 +105,12 @@ fn validate_config(config: &AgentConfig) -> Result<(), String> {
     if config.test_timeout_ms == 0 {
         return Err("testTimeoutMs debe ser un entero positivo.".to_string());
     }
+    if let Some(co) = &config.co_author {
+        if co.name.trim().is_empty() || co.name.contains(['<', '>', '\r', '\n']) {
+            return Err("coAuthor.name no es válido.".to_string());
+        }
+        validate_co_author_email(&co.email, &co.allowed_domains)?;
+    }
     Ok(())
 }
 
@@ -108,6 +139,27 @@ pub fn load_config(roots: &[&Path]) -> Result<AgentConfig, String> {
             if !trimmed.is_empty() {
                 config.github_account = Some(trimmed.to_string());
             }
+        }
+    }
+
+    if let Ok(raw_co_author) = std::env::var(ENV_CO_AUTHOR) {
+        let trimmed = raw_co_author.trim();
+        if !trimmed.is_empty() {
+            let (name, email) = parse_co_author_spec(trimmed)
+                .map_err(|e| format!("{ENV_CO_AUTHOR} no válido: {e}"))?;
+            let allowed_domains = config
+                .co_author
+                .as_ref()
+                .map(|c| c.allowed_domains.clone())
+                .unwrap_or_default();
+            validate_co_author_email(&email, &allowed_domains)
+                .map_err(|e| format!("{ENV_CO_AUTHOR} no válido: {e}"))?;
+            config.co_author = Some(CoAuthorConfig {
+                name,
+                email,
+                mode: CoAuthorMode::Explicit,
+                allowed_domains,
+            });
         }
     }
 

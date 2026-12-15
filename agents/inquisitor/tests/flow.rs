@@ -472,3 +472,86 @@ fn isolation_guards_i01_sha_i02_i03_i05_i07() {
         "esperaba aviso de fetch fallido, obtuve: {details_c}"
     );
 }
+
+#[test]
+fn co_author_respects_defaults_flag_precedence_and_batch() {
+    let sb = Sandbox::new("[]");
+    let main_ctx = ops::load_context(&sb.main, Source::Cli, false).unwrap();
+    let started = ops::start(&main_ctx, "coautoria-parlamento", None, false, false);
+    assert!(started.ok, "{}", started.summary);
+    let wt = PathBuf::from(started.data.unwrap()["path"].as_str().unwrap());
+
+    // Sin flag ni config, el mensaje no cambia.
+    fs::write(wt.join("uno.ts"), "export const a = 1;\n").unwrap();
+    let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
+    let c1 = ops::commit(
+        &ctx,
+        &CommitMessage::new(CommitType::Feat, "agrega uno"),
+        Some(&["uno.ts".to_string()]),
+    )
+    .unwrap();
+    assert!(c1.ok, "{}", c1.summary);
+    let msg1 = git_trim(&wt, &["log", "-1", "--format=%B"]);
+    assert!(!msg1.contains("Co-authored-by:"));
+
+    // Con flag explícito en commit simple, agrega trailer de Parlamento.
+    let parlamento = "Parlamento <369538350+parlamentoagent@users.noreply.github.com>";
+    fs::write(wt.join("dos.ts"), "export const b = 2;\n").unwrap();
+    let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
+    let c2 = ops::commit_with_co_author(
+        &ctx,
+        &CommitMessage::new(CommitType::Feat, "agrega dos"),
+        Some(&["dos.ts".to_string()]),
+        Some(parlamento),
+    )
+    .unwrap();
+    assert!(c2.ok, "{}", c2.summary);
+    let msg2 = git_trim(&wt, &["log", "-1", "--format=%B"]);
+    assert!(msg2.contains(&format!("Co-authored-by: {parlamento}")));
+
+    // Precedencia: config en modo explicit se aplica sola, y flag "off" la desactiva.
+    fs::write(
+        wt.join(".inquisitor.json"),
+        r#"{"coAuthor":{"name":"Parlamento","email":"369538350+parlamentoagent@users.noreply.github.com","mode":"explicit"}}"#,
+    )
+    .unwrap();
+    let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
+    let c3 = ops::commit_with_co_author(
+        &ctx,
+        &CommitMessage::new(CommitType::Chore, "configura coautor"),
+        Some(&[".inquisitor.json".to_string()]),
+        Some("off"),
+    )
+    .unwrap();
+    assert!(c3.ok, "{}", c3.summary);
+    let msg3 = git_trim(&wt, &["log", "-1", "--format=%B"]);
+    assert!(!msg3.contains("Co-authored-by:"));
+
+    // Lote (commits[]) hereda coAuthor de config (explicit) en todos los commits.
+    fs::write(wt.join("tres.ts"), "export const c = 3;\n").unwrap();
+    fs::write(wt.join("cuatro.ts"), "export const d = 4;\n").unwrap();
+    let ctx = ops::load_context(&wt, Source::Cli, false).unwrap();
+    let batch = ops::commit_batch_with_co_author(
+        &ctx,
+        &[
+            ops::BatchCommit {
+                files: vec!["tres.ts".to_string()],
+                message: CommitMessage::new(CommitType::Feat, "agrega tres"),
+            },
+            ops::BatchCommit {
+                files: vec!["cuatro.ts".to_string()],
+                message: CommitMessage::new(CommitType::Feat, "agrega cuatro"),
+            },
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(batch.ok, "{}", batch.summary);
+    let log_last_two = git_trim(&wt, &["log", "-2", "--format=%B---"]);
+    assert_eq!(
+        log_last_two
+            .matches(&format!("Co-authored-by: {parlamento}"))
+            .count(),
+        2
+    );
+}

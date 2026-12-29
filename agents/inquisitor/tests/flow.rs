@@ -174,11 +174,14 @@ fn blocks_commit_on_main_with_secret_or_with_failing_tests() {
 
     let started = ops::start(&main_ctx, "secreto", None, true, true);
     assert!(started.ok);
-    assert_eq!(
-        started.details.as_deref(),
-        Some("Los cambios sin commit se movieron al worktree nuevo.")
-    );
-    let worktree = PathBuf::from(started.data.unwrap()["path"].as_str().unwrap());
+    let details = started.details.as_deref().unwrap_or("");
+    assert!(details.starts_with("Los cambios sin commit se movieron al worktree nuevo."));
+    // Checkpoint: los cambios traídos van en un commit antes de lanzar un agente.
+    assert!(details.contains("Haz commit antes de lanzar un agente"), "{details}");
+    let data = started.data.unwrap();
+    assert_eq!(data["checkpoint"]["total"].as_u64(), Some(1));
+    assert_eq!(data["checkpoint"]["files"][0].as_str(), Some("a.ts"));
+    let worktree = PathBuf::from(data["path"].as_str().unwrap());
     assert!(worktree.join("a.ts").exists());
     assert!(!sb.main.join("a.ts").exists());
 
@@ -393,6 +396,8 @@ fn isolation_guards_i01_sha_i02_i03_i05_i07() {
     assert!(wt_a.ok, "{}", wt_a.summary);
     let wt_a_data = wt_a.data.unwrap();
     assert_eq!(wt_a_data["uncommittedLeftBehind"].as_u64(), Some(1));
+    // Worktree limpio: sin checkpoint pendiente.
+    assert!(wt_a_data.get("checkpoint").is_none());
     assert!(wt_a
         .details
         .as_deref()

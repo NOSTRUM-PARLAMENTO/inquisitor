@@ -32,6 +32,8 @@ Acciones
   test [--force]
   start <tarea> [--type feat] [--carry] [--yes]
   commit -m \"<tipo>(<scope>): <descripción>\" [--body T] [--co-author \"Nombre <email>\"] [archivos...]
+  ship [-m \"<tipo>: <desc>\"] [--title T] [--pr-body T] [--yes] [archivos...]
+                                    Elige el carril (directo a main, PR o worktree+PR) y publica.
   push [--yes]
   pr [--title T] [--body T] [--draft] [--yes]
   comment <texto> [--yes]
@@ -366,6 +368,30 @@ fn run_cli() -> Result<i32, String> {
                 files,
                 cli.val("co-author"),
             )?))
+        }
+        "ship" => {
+            let message = match cli.val("message") {
+                Some(raw) => Some(CommitMessage {
+                    body: cli.val("body").map(str::to_string),
+                    ..parse_header(raw).ok_or_else(|| {
+                        "Uso: inquisitor ship [-m \"<tipo>(<scope>): <descripción>\"] [archivos...].".to_string()
+                    })?
+                }),
+                None => None,
+            };
+            let ctx = ops::load_context(&repo, Source::Cli, false)?;
+            confirmed(cli.flag("yes"), |confirm| {
+                inquisitor::ship::ship(
+                    &ctx,
+                    &inquisitor::ship::ShipRequest {
+                        files: args,
+                        message: message.as_ref(),
+                        title: cli.val("title"),
+                        body: cli.val("pr-body"),
+                        confirm,
+                    },
+                )
+            })
         }
         "push" => {
             let ctx = ops::load_context(&repo, Source::Cli, false)?;

@@ -159,7 +159,7 @@ fn decide_without_intent(input: &DecisionInput) -> Decision {
         if state.protected_or_detached() {
             return Decision::rule(
                 Action::CrearWorktreeYRama,
-                format!("Hay {changed} archivos modificados en {branch}. Los cambios necesitan una rama propia."),
+                format!("Hay {changed} archivos modificados en {branch}. Los cambios necesitan una rama propia; `ship` elige el carril (solo docs: directo a {branch})."),
             );
         }
         if tests_failed_for(input) {
@@ -199,6 +199,15 @@ fn decide_without_intent(input: &DecisionInput) -> Decision {
                 format!("{branch} tiene {ahead} commits en el remoto y ningún PR."),
             );
         }
+    }
+    if state.on_protected_branch && state.ahead > 0 {
+        return Decision::rule(
+            Action::SoloValidar,
+            format!(
+                "{branch} tiene {} commits sin push. Publícalos con `ship`: solo docs van directo; con código, worktree y PR.",
+                state.ahead
+            ),
+        );
     }
     if let Some(pr) = pr.filter(|pr| pr.state == PrState::Open) {
         return Decision::rule(

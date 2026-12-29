@@ -214,3 +214,16 @@ fn reads_a_memory_line_written_by_the_typescript_agent() {
     assert_eq!(entry.source, Source::Mcp);
     assert_eq!(serde_json::to_string(&entry).unwrap(), line);
 }
+
+#[test]
+fn unpushed_commits_on_main_point_to_ship_instead_of_waiting() {
+    let mut s = state();
+    s.branch = Some("main".into());
+    s.on_protected_branch = true;
+    s.upstream = Some("origin/main".into());
+    s.ahead = 1;
+    let decision = decide_by_rules(&input(&s));
+    assert_eq!(decision.action, Action::SoloValidar);
+    assert!(decision.reason.contains("1 commits sin push"), "{}", decision.reason);
+    assert!(decision.reason.contains("`ship`"));
+}

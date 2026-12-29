@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::commit::{parse_co_author_spec, validate_co_author_email};
+use crate::lane::PublishConfig;
 
 pub const CONFIG_FILE: &str = ".inquisitor.json";
 pub const ENV_CO_AUTHOR: &str = "INQUISITOR_CO_AUTHOR";
@@ -68,6 +69,8 @@ pub struct AgentConfig {
     pub decider: DeciderMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub co_author: Option<CoAuthorConfig>,
+    #[serde(default)]
+    pub publish: PublishConfig,
 }
 
 impl Default for AgentConfig {
@@ -81,6 +84,7 @@ impl Default for AgentConfig {
             tests: None,
             decider: DeciderMode::default(),
             co_author: None,
+            publish: PublishConfig::default(),
         }
     }
 }

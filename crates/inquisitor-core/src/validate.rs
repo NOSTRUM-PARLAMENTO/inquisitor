@@ -87,62 +87,186 @@ pub struct FileSnapshot {
     pub added_lines: Vec<AddedLine>,
 }
 
-struct DebugRule {
-    files: Regex,
-    pattern: Regex,
-    name: &'static str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DebugLang {
+    None,
+    Js,
+    Py,
+    Rs,
+    Cpp,
 }
 
-fn debug_rules() -> &'static [DebugRule] {
-    static RULES: OnceLock<Vec<DebugRule>> = OnceLock::new();
-    RULES.get_or_init(|| {
-        vec![
-            DebugRule {
-                files: Regex::new(r"\.(?:[cm]?[jt]sx?|vue|svelte)$").unwrap(),
-                pattern: Regex::new(r"\bconsole\.(?:log|debug)\(|\bdebugger\b").unwrap(),
-                name: "`console.log` o `debugger`",
-            },
-            DebugRule {
-                files: Regex::new(r"\.py$").unwrap(),
-                pattern: Regex::new(r"\bbreakpoint\(\)|\bpdb\.set_trace\(|^\s*import i?pdb\b")
-                    .unwrap(),
-                name: "`breakpoint()` o `pdb`",
-            },
-            DebugRule {
-                files: Regex::new(r"\.rs$").unwrap(),
-                pattern: Regex::new(r"\bdbg!\(").unwrap(),
-                name: "`dbg!`",
-            },
-            DebugRule {
-                files: Regex::new(r"\.(?:c|cc|cpp|cxx|h|hh|hpp)$").unwrap(),
-                pattern: Regex::new(r#"std::cerr\s*<<\s*"DEBUG|printf\(\s*"DEBUG"#).unwrap(),
-                name: "salida de depuración",
-            },
-        ]
-    })
+#[inline]
+fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn conflict_marker() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(?:<{7}|>{7})(?: |$)").unwrap())
+/// `\w` de `regex` en modo Unicode (lo que usaba el original). Solo se consulta con
+/// vecinos no ASCII; la tabla de `regex` evita reimplementar categorías Unicode.
+fn is_word_char(c: char) -> bool {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let mut buf = [0u8; 4];
+    WORD.get_or_init(|| Regex::new(r"\A\w\z").unwrap())
+        .is_match(c.encode_utf8(&mut buf))
 }
 
-fn hunk_header() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap())
+fn char_before(bytes: &[u8], pos: usize) -> Option<char> {
+    let mut start = pos.checked_sub(1)?;
+    while start > 0 && pos - start < 4 && bytes[start] & 0xC0 == 0x80 {
+        start -= 1;
+    }
+    std::str::from_utf8(&bytes[start..pos]).ok()?.chars().next_back()
 }
 
-fn doc_extension() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\.(md|mdx|txt)$").unwrap())
+fn char_at(bytes: &[u8], pos: usize) -> Option<char> {
+    let end = (pos + 4).min(bytes.len());
+    (pos + 1..=end).find_map(|e| std::str::from_utf8(&bytes[pos..e]).ok()?.chars().next())
+}
+
+#[inline]
+fn word_boundary_before(bytes: &[u8], pos: usize) -> bool {
+    match pos.checked_sub(1).map(|p| bytes[p]) {
+        None => true,
+        Some(b) if b.is_ascii() => !is_ascii_word(b),
+        Some(_) => !char_before(bytes, pos).is_some_and(is_word_char),
+    }
+}
+
+#[inline]
+fn word_boundary_after(bytes: &[u8], pos: usize) -> bool {
+    match bytes.get(pos) {
+        None => true,
+        Some(&b) if b.is_ascii() => !is_ascii_word(b),
+        Some(_) => !char_at(bytes, pos).is_some_and(is_word_char),
+    }
+}
+
+#[inline]
+fn is_conflict_marker(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() >= 7
+        && (b.starts_with(b"<<<<<<<") || b.starts_with(b">>>>>>>"))
+        && (b.len() == 7 || b[7] == b' ')
+}
+
+fn debug_lang_for_file(file: &str) -> DebugLang {
+    let Some((_, ext)) = file.rsplit_once('.') else {
+        return DebugLang::None;
+    };
+    match ext {
+        "rs" => DebugLang::Rs,
+        "py" => DebugLang::Py,
+        "js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "mjsx" | "cjsx"
+        | "mtsx" | "ctsx" | "vue" | "svelte" => DebugLang::Js,
+        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => DebugLang::Cpp,
+        _ => DebugLang::None,
+    }
+}
+
+fn match_debug(lang: DebugLang, text: &str) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    match lang {
+        DebugLang::None => None,
+        DebugLang::Rs => {
+            let mut pos = 0;
+            while let Some(rel) = text[pos..].find("dbg!(") {
+                let idx = pos + rel;
+                if word_boundary_before(bytes, idx) {
+                    return Some("`dbg!`");
+                }
+                pos = idx + 1;
+            }
+            None
+        }
+        DebugLang::Js => {
+            let mut pos = 0;
+            while let Some(rel) = text[pos..].find("console.") {
+                let idx = pos + rel;
+                if word_boundary_before(bytes, idx) {
+                    let rest = &text[idx + 8..];
+                    if rest.starts_with("log(") || rest.starts_with("debug(") {
+                        return Some("`console.log` o `debugger`");
+                    }
+                }
+                pos = idx + 1;
+            }
+            pos = 0;
+            while let Some(rel) = text[pos..].find("debugger") {
+                let idx = pos + rel;
+                if word_boundary_before(bytes, idx) && word_boundary_after(bytes, idx + 8) {
+                    return Some("`console.log` o `debugger`");
+                }
+                pos = idx + 1;
+            }
+            None
+        }
+        DebugLang::Py => {
+            let mut pos = 0;
+            while let Some(rel) = text[pos..].find("breakpoint()") {
+                let idx = pos + rel;
+                if word_boundary_before(bytes, idx) {
+                    return Some("`breakpoint()` o `pdb`");
+                }
+                pos = idx + 1;
+            }
+            pos = 0;
+            while let Some(rel) = text[pos..].find("pdb.set_trace(") {
+                let idx = pos + rel;
+                if word_boundary_before(bytes, idx) {
+                    return Some("`breakpoint()` o `pdb`");
+                }
+                pos = idx + 1;
+            }
+            let rest = text.trim_start();
+            if (rest.starts_with("import pdb") && word_boundary_after(rest.as_bytes(), 10))
+                || (rest.starts_with("import ipdb") && word_boundary_after(rest.as_bytes(), 11))
+            {
+                return Some("`breakpoint()` o `pdb`");
+            }
+            None
+        }
+        DebugLang::Cpp => {
+            if !text.contains("\"DEBUG") {
+                return None;
+            }
+            let mut pos = 0;
+            while let Some(rel) = text[pos..].find("std::cerr") {
+                let idx = pos + rel;
+                let rest = text[idx + 9..].trim_start();
+                if let Some(after_op) = rest.strip_prefix("<<") {
+                    if after_op.trim_start().starts_with("\"DEBUG") {
+                        return Some("salida de depuración");
+                    }
+                }
+                pos = idx + 1;
+            }
+            pos = 0;
+            while let Some(rel) = text[pos..].find("printf(") {
+                let idx = pos + rel;
+                if text[idx + 7..].trim_start().starts_with("\"DEBUG") {
+                    return Some("salida de depuración");
+                }
+                pos = idx + 1;
+            }
+            None
+        }
+    }
+}
+
+fn is_doc_extension(file: &str) -> bool {
+    let Some((_, ext)) = file.rsplit_once('.') else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("mdx")
+        || ext.eq_ignore_ascii_case("txt")
 }
 
 fn basename(file: &str) -> &str {
     file.rsplit(['/', '\\']).next().unwrap_or(file)
 }
 
-pub fn scan_line(file: &str, added: &AddedLine) -> Vec<Finding> {
-    let mut findings = Vec::new();
+fn scan_line_into(file: &str, lang: DebugLang, added: &AddedLine, findings: &mut Vec<Finding>) {
     if let Some(name) = parlamento_guard::secret_kind(&added.text) {
         findings.push(Finding {
             severity: Severity::Error,
@@ -152,7 +276,7 @@ pub fn scan_line(file: &str, added: &AddedLine) -> Vec<Finding> {
             message: format!("Posible {name}."),
         });
     }
-    if conflict_marker().is_match(&added.text) {
+    if is_conflict_marker(&added.text) {
         findings.push(Finding {
             severity: Severity::Error,
             rule: Rule::Conflicto,
@@ -161,18 +285,20 @@ pub fn scan_line(file: &str, added: &AddedLine) -> Vec<Finding> {
             message: "Marcador de conflicto de merge.".to_string(),
         });
     }
-    if let Some(debug) = debug_rules()
-        .iter()
-        .find(|rule| rule.files.is_match(file) && rule.pattern.is_match(&added.text))
-    {
+    if let Some(debug_name) = match_debug(lang, &added.text) {
         findings.push(Finding {
             severity: Severity::Aviso,
             rule: Rule::Depuracion,
             file: file.to_string(),
             line: Some(added.line),
-            message: format!("Código de depuración: {}.", debug.name),
+            message: format!("Código de depuración: {debug_name}."),
         });
     }
+}
+
+pub fn scan_line(file: &str, added: &AddedLine) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    scan_line_into(file, debug_lang_for_file(file), added, &mut findings);
     findings
 }
 
@@ -204,11 +330,18 @@ fn is_forbidden_env(name: &str) -> bool {
     !(name.ends_with(".example") || name.ends_with(".sample") || name.ends_with(".template"))
 }
 
+fn ends_with_icase(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 fn is_key_or_cert(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    ends_with_icase(name, ".pem")
+        || ends_with_icase(name, ".key")
+        || ends_with_icase(name, ".p12")
+        || ends_with_icase(name, ".pfx")
+        || ends_with_icase(name, ".keystore")
+        || ends_with_icase(name, ".jks")
 }
 
 pub fn check_file_size(file: &str, size_bytes: u64, max_file_size_mb: f64) -> Option<Finding> {
@@ -230,8 +363,17 @@ pub fn check_documentation(files: &[String], has_logs_md: bool) -> Option<Findin
     if !has_logs_md {
         return None;
     }
-    let changes_code = files.iter().any(|f| !doc_extension().is_match(f));
-    if changes_code && !files.iter().any(|f| f == "logs.md") {
+    let mut changes_code = false;
+    let mut has_logs_entry = false;
+    for f in files {
+        if !is_doc_extension(f) {
+            changes_code = true;
+        }
+        if f == "logs.md" {
+            has_logs_entry = true;
+        }
+    }
+    if changes_code && !has_logs_entry {
         Some(Finding {
             severity: Severity::Aviso,
             rule: Rule::Documentacion,
@@ -244,48 +386,131 @@ pub fn check_documentation(files: &[String], has_logs_md: bool) -> Option<Findin
     }
 }
 
+#[inline]
+fn parse_usize_digits(bytes: &[u8], pos: &mut usize) -> Option<Option<usize>> {
+    let start = *pos;
+    let mut val: usize = 0;
+    let mut overflow = false;
+    while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+        let d = (bytes[*pos] - b'0') as usize;
+        match val.checked_mul(10).and_then(|v| v.checked_add(d)) {
+            Some(v) => val = v,
+            None => overflow = true,
+        }
+        *pos += 1;
+    }
+    if *pos == start {
+        None
+    } else if overflow {
+        Some(None)
+    } else {
+        Some(Some(val))
+    }
+}
+
+#[inline]
+fn parse_hunk_header(text: &str) -> Option<(usize, usize, usize)> {
+    let bytes = text.as_bytes();
+    if !bytes.starts_with(b"@@ -") {
+        return None;
+    }
+    let mut pos = 4;
+    parse_usize_digits(bytes, &mut pos)?;
+
+    let removed_left = if pos < bytes.len() && bytes[pos] == b',' {
+        pos += 1;
+        parse_usize_digits(bytes, &mut pos)?.unwrap_or(1)
+    } else {
+        1
+    };
+
+    if pos + 2 > bytes.len() || bytes[pos] != b' ' || bytes[pos + 1] != b'+' {
+        return None;
+    }
+    pos += 2;
+
+    let line = parse_usize_digits(bytes, &mut pos)?.unwrap_or(0);
+
+    let added_left = if pos < bytes.len() && bytes[pos] == b',' {
+        pos += 1;
+        parse_usize_digits(bytes, &mut pos)?.unwrap_or(1)
+    } else {
+        1
+    };
+
+    if pos + 3 > bytes.len()
+        || bytes[pos] != b' '
+        || bytes[pos + 1] != b'@'
+        || bytes[pos + 2] != b'@'
+    {
+        return None;
+    }
+
+    Some((removed_left, line, added_left))
+}
+
 /// Diff con `-U0`. Los totales de "@@ -a,b +c,d @@" separan contenido y cabeceras:
 /// dentro de un bloque, una línea "+++ x" es contenido agregado.
 pub fn parse_added_lines(diff: &str) -> BTreeMap<String, Vec<AddedLine>> {
     let mut result: BTreeMap<String, Vec<AddedLine>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
+    let mut current_lines: Vec<AddedLine> = Vec::new();
     let mut line: usize = 0;
     let (mut removed_left, mut added_left) = (0usize, 0usize);
 
+    let flush = |result: &mut BTreeMap<String, Vec<AddedLine>>,
+                 current_file: &mut Option<String>,
+                 current_lines: &mut Vec<AddedLine>| {
+        if let Some(path) = current_file.take() {
+            let entry = result.entry(path).or_default();
+            if entry.is_empty() {
+                *entry = std::mem::take(current_lines);
+            } else {
+                entry.append(current_lines);
+            }
+        } else {
+            current_lines.clear();
+        }
+    };
+
     for raw in diff.split('\n') {
         let text = raw.strip_suffix('\r').unwrap_or(raw);
-        if removed_left > 0 && text.starts_with('-') {
+        let first = text.as_bytes().first().copied();
+        if removed_left > 0 && first == Some(b'-') {
             removed_left -= 1;
-        } else if added_left > 0 && text.starts_with('+') {
+        } else if added_left > 0 && first == Some(b'+') {
             added_left -= 1;
-            if let Some(path) = &current_file {
-                result.entry(path.clone()).or_default().push(AddedLine {
+            if current_file.is_some() {
+                let payload = &text[1..];
+                // UTF-16 llega con bytes nulos intercalados.
+                let cleaned = if payload.as_bytes().contains(&0) {
+                    payload.replace('\0', "")
+                } else {
+                    payload.to_owned()
+                };
+                current_lines.push(AddedLine {
                     line,
-                    // UTF-16 llega con bytes nulos intercalados.
-                    text: text[1..].replace('\0', ""),
+                    text: cleaned,
                 });
             }
             line += 1;
         } else if let Some(target) = text.strip_prefix("+++ ") {
+            flush(&mut result, &mut current_file, &mut current_lines);
             // Git agrega un tabulador tras una ruta con espacios.
             let target = target.strip_suffix('\t').unwrap_or(target);
             current_file = (target != "/dev/null")
                 .then(|| target.strip_prefix("b/").unwrap_or(target).to_string());
-            if let Some(path) = &current_file {
-                result.entry(path.clone()).or_default();
+        } else if let Some((rem, ln, add)) = parse_hunk_header(text) {
+            removed_left = rem;
+            line = ln;
+            added_left = add;
+            if current_file.is_some() && added_left > 0 {
+                current_lines.reserve(added_left.min(4096));
             }
-        } else if let Some(caps) = hunk_header().captures(text) {
-            let number = |index: usize, default: usize| {
-                caps.get(index)
-                    .and_then(|m| m.as_str().parse().ok())
-                    .unwrap_or(default)
-            };
-            removed_left = number(1, 1);
-            line = number(2, 0);
-            added_left = number(3, 1);
         }
     }
 
+    flush(&mut result, &mut current_file, &mut current_lines);
     result
 }
 
@@ -322,8 +547,9 @@ pub fn validate_snapshot(
             findings.push(size_finding);
             continue;
         }
+        let lang = debug_lang_for_file(&entry.path);
         for line in &entry.added_lines {
-            findings.extend(scan_line(&entry.path, line));
+            scan_line_into(&entry.path, lang, line, &mut findings);
         }
     }
 

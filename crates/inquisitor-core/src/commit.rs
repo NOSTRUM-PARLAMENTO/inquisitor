@@ -54,7 +54,20 @@ impl CommitType {
     }
 
     pub fn parse(value: &str) -> Option<CommitType> {
-        CommitType::ALL.into_iter().find(|t| t.as_str() == value)
+        match value {
+            "feat" => Some(CommitType::Feat),
+            "fix" => Some(CommitType::Fix),
+            "docs" => Some(CommitType::Docs),
+            "style" => Some(CommitType::Style),
+            "refactor" => Some(CommitType::Refactor),
+            "perf" => Some(CommitType::Perf),
+            "test" => Some(CommitType::Test),
+            "build" => Some(CommitType::Build),
+            "ci" => Some(CommitType::Ci),
+            "chore" => Some(CommitType::Chore),
+            "revert" => Some(CommitType::Revert),
+            _ => None,
+        }
     }
 }
 
@@ -86,16 +99,12 @@ impl CommitMessage {
     }
 }
 
-static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?<type>[a-z]+)(?:\((?<scope>[a-z0-9-]+)\))?(?<breaking>!)?: (?<description>\S.*)$")
-        .unwrap()
-});
-
 fn is_valid_scope(scope: &str) -> bool {
     !scope.is_empty()
         && scope
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            .as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 pub fn format_header(message: &CommitMessage) -> String {
@@ -124,13 +133,54 @@ pub fn format_commit(message: &CommitMessage) -> String {
 }
 
 pub fn parse_header(header: &str) -> Option<CommitMessage> {
-    let caps = HEADER.captures(header.trim())?;
+    let s = header.trim();
+    let bytes = s.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_lowercase() {
+        pos += 1;
+    }
+    if pos == 0 {
+        return None;
+    }
+    let kind = CommitType::parse(&s[..pos])?;
+
+    let scope = if pos < bytes.len() && bytes[pos] == b'(' {
+        let rest = &s[pos + 1..];
+        let close = rest.find(')')?;
+        let sc = &rest[..close];
+        if !is_valid_scope(sc) {
+            return None;
+        }
+        pos = pos + 1 + close + 1;
+        Some(sc.to_string())
+    } else {
+        None
+    };
+
+    let breaking = if pos < bytes.len() && bytes[pos] == b'!' {
+        pos += 1;
+        true
+    } else {
+        false
+    };
+
+    if pos + 2 > bytes.len() || bytes[pos] != b':' || bytes[pos + 1] != b' ' {
+        return None;
+    }
+    pos += 2;
+
+    let desc = &s[pos..];
+    let first = desc.chars().next()?;
+    if first.is_whitespace() || desc.as_bytes().contains(&b'\n') {
+        return None;
+    }
+
     Some(CommitMessage {
-        kind: CommitType::parse(&caps["type"])?,
-        scope: caps.name("scope").map(|m| m.as_str().to_string()),
-        description: caps["description"].to_string(),
+        kind,
+        scope,
+        description: desc.to_string(),
         body: None,
-        breaking: caps.name("breaking").is_some(),
+        breaking,
         footers: Vec::new(),
     })
 }
@@ -151,7 +201,20 @@ pub fn validate_commit(message: &CommitMessage) -> Vec<String> {
     if message.description.chars().next().is_some_and(char::is_uppercase) {
         errors.push("La descripción empieza en mayúscula.".to_string());
     }
-    let length = format_header(message).chars().count();
+    let scope_len = message
+        .scope
+        .as_deref()
+        .map_or(0, |s| (if s.is_ascii() { s.len() } else { s.chars().count() }) + 2);
+    let desc_len = if message.description.is_ascii() {
+        message.description.len()
+    } else {
+        message.description.chars().count()
+    };
+    let length = message.kind.as_str().len()
+        + scope_len
+        + usize::from(message.breaking)
+        + 2
+        + desc_len;
     if length > MAX_HEADER_LENGTH {
         errors.push(format!(
             "El título tiene {length} caracteres. Máximo: {MAX_HEADER_LENGTH}."
@@ -192,26 +255,40 @@ pub fn infer_commit_type<S: AsRef<str>>(files: &[S], has_new_files: bool) -> Com
 
 pub fn validate_co_author_email(email: &str, allowed_domains: &[String]) -> Result<(), String> {
     let trimmed = email.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains(['<', '>', '\r', '\n'])
-    {
+    if trimmed.is_empty() {
+        return Err("El correo de coautoría no es válido.".to_string());
+    }
+    let has_bad_char = if trimmed.is_ascii() {
+        trimmed
+            .as_bytes()
+            .iter()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b'\r' | b'\n'))
+    } else {
+        trimmed.chars().any(char::is_whitespace)
+            || trimmed
+                .as_bytes()
+                .iter()
+                .any(|b| matches!(b, b'<' | b'>' | b'\r' | b'\n'))
+    };
+    if has_bad_char {
         return Err("El correo de coautoría no es válido.".to_string());
     }
     let Some((local, domain)) = trimmed.split_once('@') else {
         return Err("El correo de coautoría debe incluir `@`.".to_string());
     };
-    if local.is_empty() || domain.is_empty() || domain.contains('@') || !domain.contains('.') {
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.as_bytes().contains(&b'@')
+        || !domain.as_bytes().contains(&b'.')
+    {
         return Err("El correo de coautoría no tiene un formato válido.".to_string());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.ends_with(GITHUB_NOREPLY_SUFFIX) {
+    if domain.eq_ignore_ascii_case(&GITHUB_NOREPLY_SUFFIX[1..]) {
         return Ok(());
     }
-    let domain_lower = domain.to_ascii_lowercase();
     let domain_allowed = allowed_domains.iter().any(|allowed| {
-        let normalized = allowed.trim().trim_start_matches('@').to_ascii_lowercase();
-        !normalized.is_empty() && normalized == domain_lower
+        let normalized = allowed.trim().trim_start_matches('@');
+        !normalized.is_empty() && normalized.eq_ignore_ascii_case(domain)
     });
     if domain_allowed {
         return Ok(());
@@ -224,15 +301,20 @@ pub fn validate_co_author_email(email: &str, allowed_domains: &[String]) -> Resu
 /// Parsea una especificación de coautor con formato `Nombre <correo>`.
 pub fn parse_co_author_spec(raw: &str) -> Result<(String, String), String> {
     let trimmed = raw.trim();
-    let Some(open) = trimmed.rfind('<') else {
-        return Err("Formato de coautor no válido. Usa `Nombre <correo>`.".to_string());
-    };
     if !trimmed.ends_with('>') {
         return Err("Formato de coautor no válido. Usa `Nombre <correo>`.".to_string());
     }
+    let Some(open) = trimmed.rfind('<') else {
+        return Err("Formato de coautor no válido. Usa `Nombre <correo>`.".to_string());
+    };
     let name = trimmed[..open].trim();
     let email = trimmed[open + 1..trimmed.len() - 1].trim();
-    if name.is_empty() || name.contains(['<', '>', '\r', '\n']) {
+    if name.is_empty()
+        || name
+            .as_bytes()
+            .iter()
+            .any(|b| matches!(b, b'<' | b'>' | b'\r' | b'\n'))
+    {
         return Err("El nombre del coautor no es válido.".to_string());
     }
     if email.is_empty() {

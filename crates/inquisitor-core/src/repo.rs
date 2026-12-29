@@ -452,6 +452,13 @@ pub fn changed_paths(state: &RepoState) -> Vec<String> {
     state.files.iter().map(|f| f.path.clone()).collect()
 }
 
+/// Rutas sin commit (incluye untracked) del árbol en `root`; vacío si `git status` falla.
+pub fn pending_paths(root: &Path) -> Vec<String> {
+    try_git(root, &STATUS_ARGS)
+        .map(|raw| parse_status(&raw).into_iter().map(|f| f.path).collect())
+        .unwrap_or_default()
+}
+
 pub fn is_dirty(state: &RepoState) -> bool {
     !state.files.is_empty()
 }

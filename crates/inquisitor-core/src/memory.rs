@@ -101,6 +101,28 @@ pub fn remember(common_dir: &Path, entry: NewMemoryEntry) -> Result<MemoryEntry,
     drop(handle);
 
     let lines = read_lines(&file);
+    // `Plan 034` L-04: deterministic 0-token FAIL->PASS lesson draft capture for Validar/Pruebas.
+    if full.ok && matches!(full.operation, Operation::Validar | Operation::Pruebas) && lines.len() >= 2
+    {
+        if let Ok(prev) = serde_json::from_str::<MemoryEntry>(&lines[lines.len() - 2]) {
+            if !prev.ok && prev.operation == full.operation {
+                if let Ok(Some(store)) = darwin_core::lessons::LessonStore::open_from_env() {
+                    let repo_root = common_dir.parent().unwrap_or(common_dir);
+                    let op_label = match full.operation {
+                        Operation::Validar => "inquisitor-validar",
+                        Operation::Pruebas => "inquisitor-pruebas",
+                        _ => "inquisitor-check",
+                    };
+                    let _ = store.capture_fail_to_pass(
+                        repo_root,
+                        op_label,
+                        &prev.summary,
+                        darwin_core::lessons::now_epoch_secs(),
+                    );
+                }
+            }
+        }
+    }
     if lines.len() > MAX_LINES {
         let kept = &lines[lines.len() - KEEP_LINES..];
         let compacted = format!("{}\n", kept.join("\n"));
@@ -161,4 +183,51 @@ fn now_iso_utc() -> String {
     let year = y + if month <= 2 { 1 } else { 0 };
 
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l04_fail_to_pass_in_repo_without_parlamento_emits_one_draft_lesson_at_zero_tokens() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("inq_l04_{}_{nanos}", std::process::id()));
+        let common_dir = root.join("fake_repo").join(".git");
+        let lessons_file = root.join("external_lessons.jsonl");
+        fs::create_dir_all(&common_dir).unwrap();
+        std::env::set_var(darwin_core::lessons::LESSONS_ENV, &lessons_file);
+
+        let fail = NewMemoryEntry {
+            operation: Operation::Pruebas,
+            action: None,
+            branch: Some("feat/test".into()),
+            fingerprint: "fp1".into(),
+            ok: false,
+            summary: "cargo test failed".into(),
+            source: Source::Cli,
+        };
+        let pass = NewMemoryEntry {
+            operation: Operation::Pruebas,
+            action: None,
+            branch: Some("feat/test".into()),
+            fingerprint: "fp2".into(),
+            ok: true,
+            summary: "cargo test passed".into(),
+            source: Source::Cli,
+        };
+        remember(&common_dir, fail).unwrap();
+        remember(&common_dir, pass).unwrap();
+
+        let store = darwin_core::lessons::LessonStore::open(&lessons_file).unwrap();
+        let list = store.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, darwin_core::lessons::LessonStatus::Draft);
+
+        std::env::remove_var(darwin_core::lessons::LESSONS_ENV);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

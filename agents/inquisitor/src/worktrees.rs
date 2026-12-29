@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use inquisitor_core::actions::Action;
 use inquisitor_core::commit::CommitType;
 use inquisitor_core::exec::{git, try_git};
-use inquisitor_core::repo::{is_dirty, RepoSnapshot};
+use inquisitor_core::repo::{is_dirty, pending_paths, RepoSnapshot};
 use inquisitor_core::worktree::{branch_for_task, find_worktree_for_task, slugify};
 use serde::Serialize;
 
@@ -33,6 +33,37 @@ pub struct StartTaskResult {
     pub uncommitted_left_behind: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Rutas sin commit en el worktree devuelto: haz commit antes de lanzar un agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
+}
+
+/// Cambios previos en el worktree de la tarea. Sin commit, el diff del agente se mezcla con ellos
+/// y no se puede revertir solo lo suyo.
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkpoint {
+    pub total: usize,
+    /// Primeras `CHECKPOINT_LISTED` rutas.
+    pub files: Vec<String>,
+}
+
+pub const CHECKPOINT_LISTED: usize = 20;
+
+/// Calcula el checkpoint de `path` y agrega su aviso a `warnings`.
+fn checkpoint_for(path: &Path, warnings: &mut Vec<String>) -> Option<Checkpoint> {
+    let pending = pending_paths(path);
+    if pending.is_empty() {
+        return None;
+    }
+    warnings.push(format!(
+        "El worktree tiene {} ruta(s) sin commit. Haz commit antes de lanzar un agente: si no, su diff se mezcla con estos cambios.",
+        pending.len()
+    ));
+    Some(Checkpoint {
+        total: pending.len(),
+        files: pending.into_iter().take(CHECKPOINT_LISTED).collect(),
+    })
 }
 
 fn drop_stash_by_sha(cwd: &Path, sha: &str) -> Result<(), String> {
@@ -55,7 +86,10 @@ pub fn start_task(
     commit_type: CommitType,
     worktree_root: Option<&str>,
     carry_changes: bool,
+    carry_paths: Option<&[String]>,
+    base: Option<&str>,
 ) -> Result<StartTaskResult, String> {
+    let carry_paths = carry_paths.filter(|paths| !paths.is_empty());
     let dirty_count = snapshot.state.files.len();
     if let Some(existing) = find_worktree_for_task(&snapshot.state.worktrees, task) {
         if let Some(branch) = &existing.branch {
@@ -66,6 +100,7 @@ pub fn start_task(
                     snapshot.root
                 ));
             }
+            let checkpoint = checkpoint_for(Path::new(&existing.path), &mut warnings);
             return Ok(StartTaskResult {
                 action: Action::UsarWorktreeExistente,
                 path: existing.path.clone(),
@@ -73,6 +108,7 @@ pub fn start_task(
                 carried_changes: false,
                 uncommitted_left_behind: dirty_count,
                 warnings,
+                checkpoint,
             });
         }
     }
@@ -124,8 +160,13 @@ pub fn start_task(
     let carry = carry_changes && is_dirty(&snapshot.state);
     let stash_sha = if carry {
         let msg = format!("inquisitor: {branch}");
-        git(root, &["stash", "push", "--include-untracked", "-m", &msg], None)
-            .map_err(|e| e.to_string())?;
+        // Con `carry_paths`, solo esas rutas: los cambios de otros agentes se quedan donde están.
+        let mut args = vec!["stash", "push", "--include-untracked", "-m", &msg];
+        if let Some(paths) = carry_paths {
+            args.push("--");
+            args.extend(paths.iter().map(String::as_str));
+        }
+        git(root, &args, None).map_err(|e| e.to_string())?;
         Some(
             git(root, &["rev-parse", "refs/stash"], None)
                 .map_err(|e| e.to_string())?
@@ -150,7 +191,7 @@ pub fn start_task(
                 "-b",
                 &branch,
                 &target_str,
-                &snapshot.base_ref,
+                base.unwrap_or(&snapshot.base_ref),
             ],
             None,
         )
@@ -192,7 +233,11 @@ pub fn start_task(
         let _ = drop_stash_by_sha(main_root, sha);
     }
 
-    let uncommitted_left_behind = if carry { 0 } else { dirty_count };
+    let uncommitted_left_behind = match (carry, carry_paths) {
+        (false, _) => dirty_count,
+        (true, Some(paths)) => dirty_count.saturating_sub(paths.len()),
+        (true, None) => 0,
+    };
     if uncommitted_left_behind > 0 {
         warnings.push(format!(
             "Hay {uncommitted_left_behind} ruta(s) sin commit en {} que no estarán en el worktree.",
@@ -200,6 +245,7 @@ pub fn start_task(
         ));
     }
 
+    let checkpoint = checkpoint_for(&target, &mut warnings);
     Ok(StartTaskResult {
         action: Action::CrearWorktreeYRama,
         path: target_str,
@@ -207,6 +253,7 @@ pub fn start_task(
         carried_changes: carry,
         uncommitted_left_behind,
         warnings,
+        checkpoint,
     })
 }
 

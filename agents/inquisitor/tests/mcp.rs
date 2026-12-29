@@ -52,7 +52,7 @@ fn text_of(result: &Value) -> &str {
 }
 
 #[test]
-fn exposes_all_thirteen_git_workflow_tools() {
+fn exposes_all_fourteen_git_workflow_tools() {
     let response = handle_message(&json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -79,6 +79,7 @@ fn exposes_all_thirteen_git_workflow_tools() {
             "git_pr_status",
             "git_push",
             "git_run_tests",
+            "git_ship",
             "git_start_task",
             "git_state",
             "git_validate",
@@ -192,8 +193,9 @@ fn measures_mcp_schema_responses_and_multicommit_test_runs() {
         "MCP_METRICS schemas={schemas_bytes} state={state_bytes} decide={decide_bytes} validate={validate_bytes} commit={commit_bytes} memory={memory_bytes} test_runs={test_runs}"
     );
     // T6: esquemas estrictamente por debajo de la línea base de T1 (6755 B).
+    // 6000 B con 14 herramientas (`git_ship` añade ~350 B).
     assert!(
-        schemas_bytes < 5500,
+        schemas_bytes < 6000,
         "esquemas demasiado grandes: {schemas_bytes} B (base T1: 6755 B)"
     );
     // T2: 3 commits parciales secuenciales ejecutan las pruebas 1 sola vez.

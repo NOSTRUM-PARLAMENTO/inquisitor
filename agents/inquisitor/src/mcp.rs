@@ -1,5 +1,6 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use inquisitor_core::commit::{CommitMessage, CommitType};
 use inquisitor_core::github::{read_pr, MergeMethod};
@@ -14,38 +15,92 @@ pub const MAX_DETAILS_BYTES: usize = 4096;
 
 const INSTRUCTIONS: &str = "inquisitor gestiona Git: worktrees, ramas, commits convencionales, validación, pruebas y PRs.
 Llama a git_decide con la intención del usuario y ejecuta la herramienta indicada.
-Acciones con confirm (push, PR, comentario, merge, limpieza) exigen confirm=true tras aprobación del usuario.
+Para publicar sin elegir a mano rama, worktree o main, usa git_ship.\nAcciones con confirm (ship, push, PR, comentario, merge, limpieza) exigen confirm=true tras aprobación del usuario.
 Pasa siempre repo con la ruta absoluta del proyecto o worktree.";
 
 pub fn run_stdio() -> Result<i32, String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    serve(stdin.lock(), stdout.lock())?;
+    let reader = BufReader::with_capacity(64 * 1024, stdin.lock());
+    let writer = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    serve(reader, writer)?;
     Ok(0)
 }
 
-pub fn serve<R: BufRead, W: Write>(reader: R, mut writer: W) -> Result<(), String> {
-    for line in reader.lines() {
-        let line = line.map_err(|error| format!("Error leyendo stdin MCP: {error}"))?;
+fn tools_list_result_json() -> &'static str {
+    static CACHE: OnceLock<String> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        serde_json::to_string(&json!({ "tools": tool_definitions() }))
+            .unwrap_or_else(|_| "{\"tools\":[]}".to_string())
+    })
+}
+
+fn write_rpc_ok_raw<W: Write>(writer: &mut W, id: &Value, result_json: &str) -> Result<(), String> {
+    writer
+        .write_all(b"{\"id\":")
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut *writer, id).map_err(|error| error.to_string())?;
+    writer
+        .write_all(b",\"jsonrpc\":\"2.0\",\"result\":")
+        .map_err(|error| error.to_string())?;
+    writer
+        .write_all(result_json.as_bytes())
+        .map_err(|error| error.to_string())?;
+    writer
+        .write_all(b"}\n")
+        .map_err(|error| error.to_string())?;
+    writer.flush().map_err(|error| error.to_string())
+}
+
+pub fn serve<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<(), String> {
+    let mut line = String::with_capacity(4096);
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|error| format!("Error leyendo stdin MCP: {error}"))?;
+        if read == 0 {
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(message) => handle_message(&message),
-            Err(error) => Some(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {
-                    "code": -32700,
-                    "message": format!("Parse error: {error}")
-                }
-            })),
+        let message = match serde_json::from_str::<Value>(trimmed) {
+            Ok(message) => message,
+            Err(error) => {
+                let payload = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: {error}")
+                    }
+                });
+                serde_json::to_writer(&mut writer, &payload).map_err(|e| e.to_string())?;
+                writer.write_all(b"\n").map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| e.to_string())?;
+                continue;
+            }
         };
-        if let Some(payload) = response {
-            let serialized =
-                serde_json::to_string(&payload).map_err(|error| error.to_string())?;
-            writeln!(writer, "{serialized}").map_err(|error| error.to_string())?;
+        if let (Some(req_id), Some(method)) =
+            (message.get("id"), message.get("method").and_then(Value::as_str))
+        {
+            match method {
+                "ping" => {
+                    write_rpc_ok_raw(&mut writer, req_id, "{}")?;
+                    continue;
+                }
+                "tools/list" => {
+                    write_rpc_ok_raw(&mut writer, req_id, tools_list_result_json())?;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(payload) = handle_message(&message) {
+            serde_json::to_writer(&mut writer, &payload).map_err(|error| error.to_string())?;
+            writer.write_all(b"\n").map_err(|error| error.to_string())?;
             writer.flush().map_err(|error| error.to_string())?;
         }
     }
@@ -65,7 +120,8 @@ pub fn handle_message(message: &Value) -> Option<Value> {
 
     // Notificaciones (sin id): no emiten respuesta.
     let req_id = id?;
-    let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+    let empty = Value::Null;
+    let params = message.get("params").unwrap_or(&empty);
 
     match method {
         "initialize" => {
@@ -96,11 +152,8 @@ pub fn handle_message(message: &Value) -> Option<Value> {
                     "Invalid params: falta params.name",
                 ));
             };
-            let arguments = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            Some(rpc_ok(req_id, call_tool(name, &arguments)))
+            let arguments = params.get("arguments").unwrap_or(&empty);
+            Some(rpc_ok(req_id, call_tool(name, arguments)))
         }
         _ => Some(rpc_error(
             req_id,
@@ -331,6 +384,25 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Value, String> {
                 co_author,
             )?))
         }
+        "git_ship" => {
+            let ctx = ops::load_context(&repo, Source::Mcp, false)?;
+            let message = if opt_str(args, "type").is_some() || opt_str(args, "description").is_some() {
+                Some(parse_commit_message(args)?)
+            } else {
+                None
+            };
+            let files = opt_string_vec(args, "files").unwrap_or_default();
+            Ok(reply(crate::ship::ship(
+                &ctx,
+                &crate::ship::ShipRequest {
+                    files: &files,
+                    message: message.as_ref(),
+                    title: None,
+                    body: None,
+                    confirm: opt_bool(args, "confirm"),
+                },
+            )?))
+        }
         "git_push" => {
             let ctx = ops::load_context(&repo, Source::Mcp, false)?;
             Ok(reply(ops::push(&ctx, opt_bool(args, "confirm"))?))
@@ -528,6 +600,21 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "git_ship",
+            "title": "Publicar",
+            "description": "Elige el carril: solo docs, push a main; rama de tarea, PR; código en main, worktree y PR.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": repo_prop(),
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "type": { "type": "string" },
+                    "description": { "type": "string" },
+                    "confirm": confirm_prop()
+                }
+            }
+        }),
+        json!({
             "name": "git_push",
             "title": "Push de rama",
             "description": "Valida commits, prueba y hace push sin --force.",
@@ -581,7 +668,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "git_pr_merge",
             "title": "Merge de PR",
-            "description": "Mergea el PR abierto si checks pasan y sin cambios solicitados.",
+            "description": "Mergea el PR abierto si checks pasan y sin cambios solicitados. Después borra el worktree, la rama local y la remota (salvo cambios sin commit).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -68,7 +68,7 @@ pub fn load_context(cwd: &Path, source: Source, include_pr: bool) -> Result<Cont
     })
 }
 
-fn refresh(ctx: &Context, include_pr: bool) -> Result<Context, String> {
+pub(crate) fn refresh(ctx: &Context, include_pr: bool) -> Result<Context, String> {
     let snapshot = read_repo_state(Path::new(&ctx.snapshot.root), &ctx.config, include_pr)?;
     Ok(Context {
         config: ctx.config.clone(),
@@ -77,7 +77,7 @@ fn refresh(ctx: &Context, include_pr: bool) -> Result<Context, String> {
     })
 }
 
-fn record(
+pub(crate) fn record(
     ctx: &Context,
     operation: Operation,
     result: OperationResult,
@@ -98,7 +98,7 @@ fn record(
     result
 }
 
-fn fail(summary: impl Into<String>, details: Option<String>) -> OperationResult {
+pub(crate) fn fail(summary: impl Into<String>, details: Option<String>) -> OperationResult {
     OperationResult {
         ok: false,
         summary: summary.into(),
@@ -108,7 +108,7 @@ fn fail(summary: impl Into<String>, details: Option<String>) -> OperationResult 
     }
 }
 
-fn confirmation_needed(plan: String) -> OperationResult {
+pub(crate) fn confirmation_needed(plan: String) -> OperationResult {
     OperationResult {
         ok: false,
         needs_confirmation: true,
@@ -135,7 +135,7 @@ fn feature_branch_guard(snapshot: &RepoSnapshot) -> Option<OperationResult> {
 
 pub const MAX_ITEMS_LISTED: usize = 20;
 
-fn format_limited_list(items: &[&str], limit: Option<usize>) -> String {
+pub(crate) fn format_limited_list(items: &[&str], limit: Option<usize>) -> String {
     let total = items.len();
     let cap = limit.unwrap_or(total);
     let mut lines: Vec<String> = items.iter().take(cap).map(|item| (*item).to_string()).collect();
@@ -395,6 +395,8 @@ pub fn start(
         commit_type.unwrap_or(CommitType::Feat),
         ctx.config.worktree_root.as_deref(),
         carry_changes,
+        None,
+        None,
     ) {
         Ok(started) => {
             let verb = if started.action == Action::CrearWorktreeYRama {
@@ -434,7 +436,7 @@ pub fn start(
     }
 }
 
-fn resolve_commit_message(
+pub(crate) fn resolve_commit_message(
     config: &AgentConfig,
     message: &CommitMessage,
     explicit_co_author: Option<&str>,
@@ -1138,27 +1140,33 @@ pub fn merge(ctx: &Context, method: MergeMethod, confirm: bool) -> OperationResu
     };
     if !confirm {
         return confirmation_needed(format!(
-            "Merge ({method_name}) del PR #{} \"{}\" en {}.",
+            "Merge ({method_name}) del PR #{} \"{}\" en {}.\nDespués elimina el worktree, la rama local {branch} y origin/{branch}.",
             pr.number, pr.title, pr.base_ref_name
         ));
     }
 
     match merge_pr(root, pr.number, method) {
-        Ok(()) => record(
-            ctx,
-            Operation::PrMerge,
+        Ok(()) => {
+            let merged = record(
+                ctx,
+                Operation::PrMerge,
+                OperationResult {
+                    ok: true,
+                    summary: format!("PR #{} mergeado con {method_name}.", pr.number),
+                    details: None,
+                    needs_confirmation: false,
+                    data: Some(json!({ "url": pr.url })),
+                },
+                None,
+            );
+            let cleanup = cleanup_after_merge(ctx, branch);
             OperationResult {
-                ok: true,
-                summary: format!(
-                    "PR #{} mergeado con {method_name}. Siguiente acción: CERRAR_Y_LIMPIAR.",
-                    pr.number
-                ),
-                details: None,
-                needs_confirmation: false,
-                data: Some(json!({ "url": pr.url })),
-            },
-            None,
-        ),
+                summary: format!("{} {}", merged.summary, cleanup.summary),
+                details: cleanup.details,
+                data: Some(json!({ "url": pr.url, "cleanup": cleanup.data })),
+                ..merged
+            }
+        }
         Err(error) => record(
             ctx,
             Operation::PrMerge,
@@ -1168,6 +1176,62 @@ pub fn merge(ctx: &Context, method: MergeMethod, confirm: bool) -> OperationResu
             ),
             None,
         ),
+    }
+}
+
+/// Ruta del worktree de `branch` si tiene cambios sin commit.
+fn dirty_worktree(snapshot: &RepoSnapshot, branch: &str) -> Result<Option<String>, String> {
+    let Some(wt) = snapshot
+        .state
+        .worktrees
+        .iter()
+        .find(|w| w.branch.as_deref() == Some(branch))
+    else {
+        return Ok(None);
+    };
+    let dirty =
+        git(Path::new(&wt.path), &["status", "--porcelain"], None).map_err(|e| e.to_string())?;
+    Ok((!dirty.trim().is_empty()).then(|| wt.path.clone()))
+}
+
+/// Tras un merge correcto borra worktree, rama local y rama remota para no acumular ramas.
+/// No toca un worktree con cambios sin commit: lo informa y deja el cierre a `cleanup`.
+fn cleanup_after_merge(ctx: &Context, branch: &str) -> OperationResult {
+    let pending = |reason: String| {
+        fail(
+            format!("No limpié {branch}: {reason} Ciérrala con `cleanup` cuando puedas."),
+            None,
+        )
+    };
+    match dirty_worktree(&ctx.snapshot, branch) {
+        Ok(Some(path)) => return pending(format!("el worktree {path} tiene cambios sin commit.")),
+        Err(error) => return pending(error),
+        Ok(None) => {}
+    }
+    match cleanup_branch(&ctx.snapshot, branch, true, true) {
+        Ok(result) => {
+            let left_cwd = result.removed_worktree.as_deref().is_some_and(|path| {
+                same_path(Path::new(path), Path::new(&ctx.snapshot.root))
+            });
+            let suffix = if left_cwd {
+                format!(" Continúa en {}.", ctx.snapshot.main_root)
+            } else {
+                String::new()
+            };
+            record(
+                ctx,
+                Operation::Limpiar,
+                OperationResult {
+                    ok: true,
+                    summary: format!("Limpié {branch}: worktree, rama local y remota.{suffix}"),
+                    details: None,
+                    needs_confirmation: false,
+                    data: serde_json::to_value(&result).ok(),
+                },
+                Some(Action::CerrarYLimpiar),
+            )
+        }
+        Err(error) => record(ctx, Operation::Limpiar, pending(error), None),
     }
 }
 
@@ -1190,18 +1254,11 @@ pub fn cleanup(
         .worktrees
         .iter()
         .find(|w| w.branch.as_deref() == Some(branch));
-    if let Some(wt) = worktree {
-        let dirty = git(Path::new(&wt.path), &["status", "--porcelain"], None)
-            .map_err(|e| e.to_string())?;
-        if !dirty.trim().is_empty() {
-            return Ok(fail(
-                format!(
-                    "El worktree {} tiene cambios sin commit. Guárdalos o descártalos antes.",
-                    wt.path
-                ),
-                None,
-            ));
-        }
+    if let Some(path) = dirty_worktree(&ctx.snapshot, branch)? {
+        return Ok(fail(
+            format!("El worktree {path} tiene cambios sin commit. Guárdalos o descártalos antes."),
+            None,
+        ));
     }
 
     let main_root = Path::new(&ctx.snapshot.main_root);

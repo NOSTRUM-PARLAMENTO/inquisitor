@@ -5,6 +5,7 @@ pub mod darwin_adapter;
 pub mod decision;
 pub mod exec;
 pub mod github;
+pub mod lane;
 pub mod memory;
 pub mod repo;
 pub mod stacks;

@@ -11,19 +11,11 @@ use crate::repo::{PrLookup, PrState, RepoState};
 use crate::text::normalize;
 use crate::worktree::find_worktree_for_task;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum DecisionSource {
-    Baml,
-    Reglas,
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Decision {
     pub action: Action,
     pub reason: String,
-    pub source: DecisionSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,7 +30,6 @@ impl Decision {
         Decision {
             action,
             reason: reason.into(),
-            source: DecisionSource::Reglas,
             task: None,
             commit: None,
             overridden_from: None,

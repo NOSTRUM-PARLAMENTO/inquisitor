@@ -20,7 +20,7 @@ impl TempRepo {
         git(&dir, &["config", "user.email", "autor@users.noreply.github.com"], None).unwrap();
         fs::write(
             dir.join(".inquisitor.json"),
-            r#"{"decider":"reglas","tests":[]}"#,
+            r#"{"tests":[]}"#,
         )
         .unwrap();
         git(&dir, &["add", "."], None).unwrap();
@@ -93,7 +93,7 @@ fn decides_branch_creation_rejects_commit_on_main_and_asks_confirmation_before_c
     let repo_str = repo.0.to_string_lossy().into_owned();
 
     let decide = call_tool("git_decide", json!({ "repo": repo_str }));
-    assert!(text_of(&decide).contains("Acción: CREAR_WORKTREE_Y_RAMA (riesgo media, origen reglas)"));
+    assert!(text_of(&decide).contains("Acción: CREAR_WORKTREE_Y_RAMA (riesgo media)"));
 
     let commit = call_tool(
         "git_commit",
@@ -144,7 +144,7 @@ fn measures_mcp_schema_responses_and_multicommit_test_runs() {
     fs::write(
         repo.0.join(".inquisitor.json"),
         format!(
-            r#"{{"decider":"reglas","tests":[{{"name":"count","command":"node -e \"require('fs').appendFileSync('{counter_js}', '1\\n')\""}}]}}"#
+            r#"{{"tests":[{{"name":"count","command":"node -e \"require('fs').appendFileSync('{counter_js}', '1\\n')\""}}]}}"#
         ),
     )
     .unwrap();

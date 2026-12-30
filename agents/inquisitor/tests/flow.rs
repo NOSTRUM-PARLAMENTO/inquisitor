@@ -31,7 +31,7 @@ impl Sandbox {
         git(&main, &["config", "user.email", "autor@users.noreply.github.com"], None).unwrap();
         fs::write(
             main.join(".inquisitor.json"),
-            format!(r#"{{"decider":"reglas","tests":{tests_json}}}"#),
+            format!(r#"{{"tests":{tests_json}}}"#),
         )
         .unwrap();
         fs::write(main.join("README.md"), "# App\n").unwrap();
@@ -211,7 +211,7 @@ fn blocks_commit_on_main_with_secret_or_with_failing_tests() {
     git(&worktree, &["reset", "-q"], None).unwrap();
     fs::write(
         worktree.join(".inquisitor.json"),
-        r#"{"decider":"reglas","tests":[{"name":"falla","command":"node -e \"process.exit(3)\""}]}"#,
+        r#"{"tests":[{"name":"falla","command":"node -e \"process.exit(3)\""}]}"#,
     )
     .unwrap();
     fs::write(
@@ -244,7 +244,7 @@ fn batch_commit_resets_prestaged_secret_stops_on_error_and_runs_tests_once() {
     fs::write(
         sb.main.join(".inquisitor.json"),
         format!(
-            r#"{{"decider":"reglas","tests":[{{"name":"count","command":"node -e \"require('fs').appendFileSync('{counter_js}', '1\\n')\""}}]}}"#
+            r#"{{"tests":[{{"name":"count","command":"node -e \"require('fs').appendFileSync('{counter_js}', '1\\n')\""}}]}}"#
         ),
     )
     .unwrap();

@@ -32,7 +32,7 @@ impl Sandbox {
         fs::write(
             main.join(".inquisitor.json"),
             format!(
-                r#"{{"decider":"reglas","tests":[{{"name":"ok","command":"node --version"}}],"publish":{publish_json}}}"#
+                r#"{{"tests":[{{"name":"ok","command":"node --version"}}],"publish":{publish_json}}}"#
             ),
         )
         .unwrap();
@@ -165,7 +165,7 @@ fn direct_lane_can_be_disabled_and_locked_paths_force_a_pr() {
     assert_eq!(plan.data.as_ref().unwrap()["lane"], "WORKTREE_Y_PR", "{plan:?}");
 
     let sb = Sandbox::new("{}");
-    fs::write(sb.main.join(".inquisitor.json"), r#"{"decider":"reglas"}"#).unwrap();
+    fs::write(sb.main.join(".inquisitor.json"), r#"{}"#).unwrap();
     let plan = run(&sb.main, &[".inquisitor.json"], None, false);
     assert_eq!(plan.data.as_ref().unwrap()["lane"], "WORKTREE_Y_PR", "{plan:?}");
 }

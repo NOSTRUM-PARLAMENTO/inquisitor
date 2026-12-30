@@ -2,7 +2,7 @@ use inquisitor_core::actions::Action;
 use inquisitor_core::commit::{CommitMessage, CommitType};
 use inquisitor_core::decision::{
     action_from_intent, decide_by_rules, enforce_policy, task_from_intent, Decision,
-    DecisionInput, DecisionSource,
+    DecisionInput,
 };
 use inquisitor_core::memory::{MemoryEntry, Operation, Source};
 use inquisitor_core::repo::{
@@ -56,8 +56,7 @@ fn input(state: &RepoState) -> DecisionInput<'_> {
 fn proposal(action: Action) -> Decision {
     Decision {
         action,
-        reason: "propuesta del LLM".into(),
-        source: DecisionSource::Baml,
+        reason: "propuesta externa".into(),
         task: None,
         commit: None,
         overridden_from: None,

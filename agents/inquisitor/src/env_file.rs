@@ -33,11 +33,8 @@ pub fn parse_env(content: &str) -> Vec<(String, String)> {
     entries
 }
 
-const ALLOWED: [&str; 3] = [
-    "ANTHROPIC_API_KEY",
-    "INQUISITOR_MODEL",
-    "INQUISITOR_GITHUB_ACCOUNT",
-];
+/// Inquisitor decide con reglas y no llama a modelos: no hay clave de API que cargar.
+const ALLOWED: [&str; 1] = ["INQUISITOR_GITHUB_ACCOUNT"];
 
 pub fn load_env_file(path: &Path) {
     let Ok(content) = std::fs::read_to_string(path) else {
@@ -119,33 +116,31 @@ mod tests {
         ));
         load_env_file(&missing);
 
-        let preset = "INQUISITOR_MODEL";
-        let loaded = "INQUISITOR_GITHUB_ACCOUNT";
+        let key = "INQUISITOR_GITHUB_ACCOUNT";
         let path = std::env::temp_dir().join(format!(
             "inquisitor-test-19-{}.env",
             std::process::id()
         ));
-        let mut restore = EnvRestore::new(&[preset, loaded]);
+        let mut restore = EnvRestore::new(&[key]);
         restore.file = Some(path.clone());
+        std::fs::write(&path, format!("{key}='desde-archivo'\n")).unwrap();
 
-        std::env::set_var(preset, "del-entorno");
-        std::env::remove_var(loaded);
-        std::fs::write(
-            &path,
-            format!("{preset}=del-archivo\n{loaded}='desde-archivo'\n"),
-        )
-        .unwrap();
-
+        std::env::remove_var(key);
         load_env_file(&path);
+        assert_eq!(std::env::var(key).as_deref(), Ok("desde-archivo"));
 
-        assert_eq!(std::env::var(preset).as_deref(), Ok("del-entorno"));
-        assert_eq!(std::env::var(loaded).as_deref(), Ok("desde-archivo"));
+        std::env::set_var(key, "del-entorno");
+        load_env_file(&path);
+        assert_eq!(std::env::var(key).as_deref(), Ok("del-entorno"));
     }
 
     #[test]
     fn load_env_file_loads_only_allowed_keys_and_skips_nul_without_panic() {
         let _lock = ENV_LOCK.lock().unwrap();
+        let allowed = "INQUISITOR_GITHUB_ACCOUNT";
         let forbidden = [
+            "ANTHROPIC_API_KEY",
+            "INQUISITOR_MODEL",
             "GH_TOKEN",
             "GITHUB_TOKEN",
             "GIT_SSH_COMMAND",
@@ -153,12 +148,7 @@ mod tests {
             "LD_PRELOAD",
             "PATH2",
         ];
-        let allowed = [
-            "ANTHROPIC_API_KEY",
-            "INQUISITOR_MODEL",
-            "INQUISITOR_GITHUB_ACCOUNT",
-        ];
-        let mut keys: Vec<&str> = allowed.to_vec();
+        let mut keys = vec![allowed];
         keys.extend(forbidden);
         let path = std::env::temp_dir().join(format!(
             "inquisitor-test-allow-{}.env",
@@ -170,30 +160,24 @@ mod tests {
         for key in keys.iter() {
             std::env::remove_var(key);
         }
-        let mut body = String::from(
-            "ANTHROPIC_API_KEY=clave-a\nINQUISITOR_GITHUB_ACCOUNT=cuenta-c\nGH_TOKEN=falso-gh\nGITHUB_TOKEN=falso-github\nGIT_SSH_COMMAND=falso-ssh\nGIT_CONFIG_COUNT=1\nLD_PRELOAD=falso-so\nPATH2=falso-path\n",
-        );
-        body.push_str("INQUISITOR_MODEL=ab");
-        body.push('\0');
-        body.push_str("cd\n");
+        let body: String = keys.iter().map(|key| format!("{key}=valor\n")).collect();
         std::fs::write(&path, body).unwrap();
-
         load_env_file(&path);
 
-        assert_eq!(std::env::var("ANTHROPIC_API_KEY").as_deref(), Ok("clave-a"));
-        assert!(
-            std::env::var_os("INQUISITOR_MODEL").is_none(),
-            "un valor con NUL no debe cargarse"
-        );
-        assert_eq!(
-            std::env::var("INQUISITOR_GITHUB_ACCOUNT").as_deref(),
-            Ok("cuenta-c")
-        );
+        assert_eq!(std::env::var(allowed).as_deref(), Ok("valor"));
         for key in forbidden {
             assert!(
                 std::env::var_os(key).is_none(),
                 "{key} no debio cargarse"
             );
         }
+
+        std::env::remove_var(allowed);
+        std::fs::write(&path, format!("{allowed}=ab\0cd\n")).unwrap();
+        load_env_file(&path);
+        assert!(
+            std::env::var_os(allowed).is_none(),
+            "un valor con NUL no debe cargarse"
+        );
     }
 }

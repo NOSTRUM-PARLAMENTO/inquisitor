@@ -76,7 +76,7 @@ impl TempEnvRepo {
         }
         fs::write(
             repo.join(".inquisitor.json"),
-            r#"{"decider":"reglas","tests":[]}"#,
+            r#"{"tests":[]}"#,
         )
         .unwrap();
         fs::write(repo.join(".gitignore"), ".env\n").unwrap();

@@ -12,15 +12,6 @@ pub const ENV_CO_AUTHOR_MODE: &str = "INQUISITOR_CO_AUTHOR_MODE";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum DeciderMode {
-    #[default]
-    Auto,
-    Baml,
-    Reglas,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
 pub enum CoAuthorMode {
     #[default]
     Off,
@@ -65,8 +56,6 @@ pub struct AgentConfig {
     pub test_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Vec<TestCommandConfig>>,
-    #[serde(default)]
-    pub decider: DeciderMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub co_author: Option<CoAuthorConfig>,
     #[serde(default)]
@@ -82,7 +71,6 @@ impl Default for AgentConfig {
             max_file_size_mb: default_max_file_size_mb(),
             test_timeout_ms: default_test_timeout_ms(),
             tests: None,
-            decider: DeciderMode::default(),
             co_author: None,
             publish: PublishConfig::default(),
         }

@@ -6,9 +6,9 @@ use inquisitor_core::commit::{
     append_co_author, format_commit, parse_co_author_spec, validate_commit, CommitMessage,
     CommitType,
 };
-use inquisitor_core::config::{load_config, AgentConfig, CoAuthorMode, DeciderMode};
+use inquisitor_core::config::{load_config, AgentConfig, CoAuthorMode};
 use inquisitor_core::decision::{
-    decide_by_rules, enforce_policy, propose_commit, Decision, DecisionInput, DecisionSource,
+    decide_by_rules, enforce_policy, propose_commit, Decision, DecisionInput,
 };
 use inquisitor_core::exec::{git, try_git};
 use inquisitor_core::github::{
@@ -233,14 +233,7 @@ pub fn decide_next(ctx: &Context, intent: Option<&str>, task: Option<&str>) -> D
         has_tests,
     };
 
-    let mut proposal = decide_by_rules(&input);
-    if ctx.config.decider == DeciderMode::Baml {
-        proposal.reason = format!(
-            "{} El decisor BAML a pedido aún no está habilitado en Rust; se usaron reglas.",
-            proposal.reason
-        );
-    }
-    let decision = enforce_policy(proposal, &input);
+    let decision = enforce_policy(decide_by_rules(&input), &input);
 
     let _ = remember(
         common_dir,
@@ -263,14 +256,9 @@ pub fn format_decision(decision: &Decision) -> String {
         Risk::Media => "media",
         Risk::Alta => "alta",
     };
-    let source = match decision.source {
-        DecisionSource::Baml => "baml",
-        DecisionSource::Reglas => "reglas",
-    };
-
     let mut lines = vec![
         format!(
-            "Acción: {} (riesgo {risk}, origen {source})",
+            "Acción: {} (riesgo {risk})",
             decision.action.name()
         ),
         format!("Motivo: {}", decision.reason),
@@ -673,7 +661,6 @@ pub fn commit_batch_with_co_author(
                 reason: "Lote de commits.".to_string(),
                 task: None,
                 commit: Some(group.message.clone()),
-                source: DecisionSource::Reglas,
                 overridden_from: None,
             },
             &policy_input,

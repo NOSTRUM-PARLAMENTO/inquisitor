@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use inquisitor_core::actions::Action;
-use inquisitor_core::config::{load_config, parse_config, AgentConfig, DeciderMode};
+use inquisitor_core::config::{load_config, parse_config, AgentConfig};
 use inquisitor_core::exec::git;
 use inquisitor_core::github::{summarize_checks, RollupItem};
 use inquisitor_core::memory::{
@@ -40,10 +40,11 @@ fn parses_and_validates_config_and_loads_from_first_root() {
     assert_eq!(defaults.protected_branches, vec!["main", "master"]);
     assert_eq!(defaults.max_file_size_mb, 5.0);
     assert_eq!(defaults.test_timeout_ms, 600_000);
-    assert_eq!(defaults.decider, DeciderMode::Auto);
 
     assert!(parse_config(r#"{"maxFileSizeMb": 0}"#).is_err());
     assert!(parse_config(r#"{"testTimeoutMs": 0}"#).is_err());
+    // `decider` ya no existe; un `.inquisitor.json` antiguo con esa clave sigue cargando.
+    assert!(parse_config(r#"{"decider":"baml"}"#).is_ok());
 
     let dir = TempDir::new("inquisitor-cfg");
     let wt = dir.0.join("wt");
@@ -52,12 +53,11 @@ fn parses_and_validates_config_and_loads_from_first_root() {
     fs::create_dir_all(&main).unwrap();
     fs::write(
         main.join(".inquisitor.json"),
-        r#"{"decider":"reglas","maxFileSizeMb":10}"#,
+        r#"{"maxFileSizeMb":10}"#,
     )
     .unwrap();
 
     let loaded = load_config(&[wt.as_path(), main.as_path()]).unwrap();
-    assert_eq!(loaded.decider, DeciderMode::Reglas);
     assert_eq!(loaded.max_file_size_mb, 10.0);
 }
 

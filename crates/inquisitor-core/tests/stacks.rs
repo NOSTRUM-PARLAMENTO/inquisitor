@@ -174,3 +174,20 @@ fn node_prefers_exact_verify_script_and_ignores_variants() {
         }]
     );
 }
+
+#[test]
+fn an_acta_replaces_stack_detection_when_parlamento_is_on_path() {
+    let dir = TempDir::new("inquisitor-acta");
+    fs::write(dir.0.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    fs::create_dir_all(dir.0.join(".parlamento")).unwrap();
+    fs::write(dir.0.join(".parlamento/prove.toml"), "").unwrap();
+
+    let names: Vec<String> = test_commands(&dir.0, None).into_iter().map(|t| t.command).collect();
+    if on_path("parlamento") {
+        assert_eq!(names, ["parlamento prove"]);
+    } else {
+        assert_eq!(names, ["cargo test"], "sin parlamento en el PATH, detecta la pila");
+    }
+    let configured = [TestCommandConfig { name: "x".into(), command: "make check".into() }];
+    assert_eq!(test_commands(&dir.0, Some(&configured))[0].command, "make check");
+}

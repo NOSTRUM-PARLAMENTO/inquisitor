@@ -199,12 +199,21 @@ pub fn detect_stacks(root: &Path) -> Vec<Stack> {
         .collect()
 }
 
+/// Con un Acta (`parlamento prove`), es la única prueba: una línea, y lo sellado no se repite.
+pub const ACTA_CONFIG: &str = ".parlamento/prove.toml";
+
 pub fn test_commands(
     root: &Path,
     configured: Option<&[TestCommandConfig]>,
 ) -> Vec<TestCommandConfig> {
     if let Some(tests) = configured {
         return tests.to_vec();
+    }
+    if root.join(ACTA_CONFIG).is_file() && on_path("parlamento") {
+        return vec![TestCommandConfig {
+            name: "acta".to_string(),
+            command: "parlamento prove".to_string(),
+        }];
     }
     STACK_RULES
         .iter()
